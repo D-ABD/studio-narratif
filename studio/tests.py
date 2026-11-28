@@ -2193,6 +2193,92 @@ class NarrationQueueTests(MediaTestCase):
         self.assertEqual(Command._claim_next_job(), second.pk)
 
 
+class ProjectBulkLaunchTests(MediaTestCase):
+    def test_bulk_launch_queues_an_eligible_text_project(self):
+        voice = self.make_voice()
+        project = NarrationProject.objects.create(user=self.user, title="À lancer", voice=voice)
+        NarrationSegment.objects.create(project=project, position=0, text="Bonjour.")
+
+        response = self.client.post("/projects/launch/", {"project_ids": [project.pk]})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["added_count"], 1)
+        project.refresh_from_db()
+        self.assertEqual(project.status, NarrationProject.Status.QUEUED)
+        self.assertEqual(project.job_type, NarrationProject.JobType.AUDIO)
+        self.assertIsNotNone(project.queued_at)
+
+    @patch("studio.views.validate_assembly_project", return_value={"boundaries": [{"start": 0, "end": 1}]})
+    def test_bulk_launch_mixes_assembly_success_with_skipped_projects(self, _validate):
+        voice = self.make_voice()
+        text_project = NarrationProject.objects.create(user=self.user, title="Texte", voice=voice)
+        NarrationSegment.objects.create(project=text_project, position=0, text="Bonjour.")
+        clip_project = NarrationProject.objects.create(user=self.user, title="Clips")
+        clip_segment = NarrationSegment.objects.create(project=clip_project, position=0, text="")
+        clip_segment.video_clip.save("clip.mp4", ContentFile(b"video"), save=True)
+        assembly_project = NarrationProject.objects.create(
+            user=self.user, title="Assemblage", mode=NarrationProject.Mode.ASSEMBLY,
+        )
+
+        response = self.client.post("/projects/launch/", {
+            "project_ids": [text_project.pk, clip_project.pk, assembly_project.pk],
+        })
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["added_count"], 2)
+        self.assertEqual(payload["ignored_count"], 1)
+        self.assertIn("choix manuel", payload["ignored"][0]["reason"])
+        text_project.refresh_from_db()
+        assembly_project.refresh_from_db()
+        self.assertEqual(text_project.status, NarrationProject.Status.QUEUED)
+        self.assertEqual(assembly_project.status, NarrationProject.Status.QUEUED)
+        self.assertEqual(assembly_project.job_type, NarrationProject.JobType.AUDIO_ASSEMBLY)
+
+    def test_bulk_launch_ignores_projects_already_queued_or_processing(self):
+        queued = NarrationProject.objects.create(
+            user=self.user, title="En attente", status=NarrationProject.Status.QUEUED,
+        )
+        processing = NarrationProject.objects.create(
+            user=self.user, title="En cours", status=NarrationProject.Status.PROCESSING,
+        )
+
+        response = self.client.post("/projects/launch/", {"project_ids": [queued.pk, processing.pk]})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["added_count"], 0)
+        self.assertEqual(payload["ignored_count"], 2)
+        self.assertEqual(payload["ignored"][0]["reason"], "déjà en file.")
+        self.assertIn("Aucun projet", payload["error"])
+
+    def test_bulk_launch_returns_404_for_another_users_project_without_partial_launch(self):
+        voice = self.make_voice()
+        own_project = NarrationProject.objects.create(user=self.user, title="À moi", voice=voice)
+        NarrationSegment.objects.create(project=own_project, position=0, text="Bonjour.")
+        other_user = get_user_model().objects.create_user(username="bulk-launch-other", password="SafePass123!x")
+        foreign_project = NarrationProject.objects.create(user=other_user, title="Privé")
+
+        response = self.client.post("/projects/launch/", {
+            "project_ids": [own_project.pk, foreign_project.pk],
+        })
+
+        self.assertEqual(response.status_code, 404)
+        own_project.refresh_from_db()
+        self.assertEqual(own_project.status, NarrationProject.Status.DRAFT)
+
+    def test_projects_page_renders_launch_selection_and_persistent_selection_key(self):
+        project = NarrationProject.objects.create(user=self.user, title="Projet listé")
+
+        response = self.client.get("/projects/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "data-project-launch-form")
+        self.assertContains(response, "data-project-launch-select")
+        self.assertContains(response, f"project-launch-selection-{self.user.pk}")
+        self.assertContains(response, f'value="{project.pk}"')
+
+
 class VideoSceneTests(MediaTestCase):
     @staticmethod
     def png_bytes(color=(240, 120, 20)):

@@ -544,6 +544,100 @@ def project_list(request):
 
 
 @login_required
+@require_POST
+def launch_projects(request):
+    """Queue eligible projects from the list without bypassing editor rules."""
+    raw_ids = request.POST.getlist("project_ids") or request.POST.getlist("project_ids[]")
+    if not raw_ids:
+        return JsonResponse({"ok": False, "error": "Sélectionne au moins un projet."}, status=400)
+    try:
+        project_ids = list(dict.fromkeys(int(value) for value in raw_ids))
+    except (TypeError, ValueError):
+        return JsonResponse({"ok": False, "error": "La sélection contient un identifiant invalide."}, status=400)
+    if any(project_id <= 0 for project_id in project_ids):
+        return JsonResponse({"ok": False, "error": "La sélection contient un identifiant invalide."}, status=400)
+
+    added = []
+    ignored = []
+    with transaction.atomic():
+        projects = list(
+            NarrationProject.objects.select_for_update()
+            .filter(user=request.user, pk__in=project_ids)
+            .select_related("voice", "audio_asset")
+            .prefetch_related("segments")
+        )
+        if len(projects) != len(project_ids):
+            raise Http404
+        projects_by_id = {project.pk: project for project in projects}
+
+        for project_id in project_ids:
+            project = projects_by_id[project_id]
+            reason = ""
+            segments = list(project.segments.all())
+            job_type = None
+            total_segments = len(segments)
+            status_message = ""
+
+            if project.status in {NarrationProject.Status.QUEUED, NarrationProject.Status.PROCESSING}:
+                reason = "déjà en file."
+            elif project.mode == NarrationProject.Mode.ASSEMBLY:
+                if project.audio_asset_id and project.audio_asset.user_id != request.user.id:
+                    raise Http404
+                try:
+                    inputs = validate_assembly_project(project)
+                except ValueError as exc:
+                    reason = str(exc)
+                else:
+                    job_type = NarrationProject.JobType.AUDIO_ASSEMBLY
+                    total_segments = len(inputs["boundaries"])
+                    status_message = "Rendu Assemblage ajouté à la file d’attente."
+            elif segments and all(segment.video_clip and not segment.image for segment in segments):
+                reason = "nécessite un choix manuel dans l’éditeur."
+            elif any(segment.video_clip for segment in segments):
+                reason = "configuration vidéo à vérifier dans l’éditeur."
+            elif not segments or any(not segment.text.strip() for segment in segments):
+                reason = "texte manquant dans au moins un segment."
+            elif not project.voice_id or project.voice.user_id != request.user.id or not project.voice.consent_confirmed:
+                reason = "voix autorisée manquante."
+            elif any(segment.image for segment in segments) and any(not segment.image for segment in segments):
+                reason = "image manquante dans au moins une scène."
+            else:
+                has_images = any(segment.image for segment in segments)
+                job_type = NarrationProject.JobType.VIDEO if has_images else NarrationProject.JobType.AUDIO
+                status_message = "Vidéo ajoutée à la file d’attente." if has_images else "Narration ajoutée à la file d’attente."
+
+            if reason:
+                ignored.append({"id": project.pk, "title": project.title, "reason": reason})
+                continue
+
+            project.status = NarrationProject.Status.QUEUED
+            project.queued_at = timezone.now()
+            project.job_type = job_type
+            project.cancel_requested = False
+            project.status_message = status_message
+            project.error_message = ""
+            project.progress_percent = 0
+            project.current_segment = 0
+            project.total_segments = total_segments
+            project.started_at = None
+            project.finished_at = None
+            project.save(update_fields=[
+                "status", "queued_at", "job_type", "cancel_requested", "status_message", "error_message",
+                "progress_percent", "current_segment", "total_segments", "started_at", "finished_at", "updated_at",
+            ])
+            added.append({"id": project.pk, "title": project.title, "job_type": job_type})
+
+    return JsonResponse({
+        "ok": bool(added),
+        "added": added,
+        "ignored": ignored,
+        "added_count": len(added),
+        "ignored_count": len(ignored),
+        "error": "Aucun projet n’a pu être ajouté à la file." if not added else "",
+    })
+
+
+@login_required
 @require_GET
 def video_merge_page(request):
     projects = NarrationProject.objects.filter(

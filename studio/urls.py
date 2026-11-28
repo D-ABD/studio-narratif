@@ -11,6 +11,7 @@ urlpatterns = [
     path("queue/status/", views.queue_status, name="queue_status"),
     path("queue/dismiss-completed/", views.dismiss_completed_batches, name="dismiss_completed_batches"),
     path("projects/", views.project_list, name="project_list"),
+    path("projects/launch/", views.launch_projects, name="launch_projects"),
     path("projects/merge/", views.video_merge_page, name="video_merge_page"),
     path("projects/merge/create/", views.create_video_merge, name="create_video_merge"),
     path("projects/merge/status/<int:merge_id>/", views.video_merge_status, name="video_merge_status"),

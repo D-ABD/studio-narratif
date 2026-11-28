@@ -140,6 +140,111 @@
     return data;
   };
 
+  const projectLaunchForm = document.querySelector('[data-project-launch-form]');
+  if (projectLaunchForm) {
+    const selectionKey = projectLaunchForm.dataset.selectionKey || 'project-launch-selection';
+    const launchButton = projectLaunchForm.querySelector('[data-project-launch-submit]');
+    const launchResults = document.querySelector('[data-project-launch-results]');
+    let selectedProjectIds = new Set();
+    try {
+      const savedIds = JSON.parse(sessionStorage.getItem(selectionKey) || '[]');
+      if (Array.isArray(savedIds)) {
+        selectedProjectIds = new Set(savedIds.map(String).filter(id => /^\d+$/.test(id)));
+      }
+    } catch (_) {}
+
+    const saveProjectSelection = () => {
+      try { sessionStorage.setItem(selectionKey, JSON.stringify([...selectedProjectIds])); } catch (_) {}
+    };
+    const renderProjectSelection = () => {
+      document.querySelectorAll('[data-project-launch-select]').forEach(checkbox => {
+        checkbox.checked = selectedProjectIds.has(checkbox.value);
+      });
+      if (launchButton) {
+        launchButton.hidden = selectedProjectIds.size === 0;
+        launchButton.textContent = `Lancer la sélection (${selectedProjectIds.size})`;
+        launchButton.disabled = false;
+      }
+    };
+
+    document.addEventListener('change', event => {
+      const checkbox = event.target instanceof HTMLInputElement
+        && event.target.matches('[data-project-launch-select]') ? event.target : null;
+      if (!checkbox) return;
+      if (checkbox.checked) selectedProjectIds.add(checkbox.value);
+      else selectedProjectIds.delete(checkbox.value);
+      saveProjectSelection();
+      renderProjectSelection();
+    });
+
+    projectLaunchForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!selectedProjectIds.size || !launchButton) return;
+      const requestedIds = [...selectedProjectIds];
+      const body = new FormData(projectLaunchForm);
+      requestedIds.forEach(id => body.append('project_ids', id));
+      launchButton.disabled = true;
+      launchButton.textContent = 'Ajout à la file…';
+      if (launchResults) {
+        launchResults.hidden = false;
+        launchResults.dataset.state = 'pending';
+        launchResults.textContent = 'Ajout des projets à la file d’attente…';
+      }
+
+      try {
+        const response = await fetch(projectLaunchForm.action, {
+          method: 'POST',
+          headers: {'X-Requested-With': 'XMLHttpRequest'},
+          body,
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Impossible de lancer la sélection.');
+
+        if (launchResults) {
+          launchResults.replaceChildren();
+          launchResults.dataset.state = data.added_count ? 'success' : 'error';
+          const summary = document.createElement('p');
+          summary.textContent = `${data.added_count} projet(s) ajouté(s) à la file.`;
+          launchResults.append(summary);
+          if (data.ignored_count) {
+            const ignoredSummary = document.createElement('p');
+            ignoredSummary.textContent = `${data.ignored_count} projet(s) ignoré(s) :`;
+            const reasons = document.createElement('ul');
+            data.ignored.forEach(item => {
+              const reason = document.createElement('li');
+              reason.textContent = `Projet ${item.title} ignoré : ${item.reason}`;
+              reasons.append(reason);
+            });
+            launchResults.append(ignoredSummary, reasons);
+          }
+          if (!data.added_count) {
+            const error = document.createElement('p');
+            error.textContent = data.error || 'Aucun projet n’a pu être ajouté à la file.';
+            launchResults.prepend(error);
+          }
+        }
+
+        data.added.forEach(item => {
+          const card = document.querySelector(`[data-project-card][data-project-id="${item.id}"]`);
+          const status = card?.querySelector('[data-project-status]');
+          if (status) status.textContent = 'En attente';
+        });
+        requestedIds.forEach(id => selectedProjectIds.delete(id));
+        saveProjectSelection();
+        renderProjectSelection();
+      } catch (error) {
+        if (launchResults) {
+          launchResults.hidden = false;
+          launchResults.dataset.state = 'error';
+          launchResults.textContent = error.message || 'Impossible de contacter le serveur.';
+        }
+        launchButton.disabled = false;
+        launchButton.textContent = `Lancer la sélection (${selectedProjectIds.size})`;
+      }
+    });
+    renderProjectSelection();
+  }
+
   document.addEventListener('click', async event => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
