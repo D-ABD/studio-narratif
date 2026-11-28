@@ -22,8 +22,8 @@ from django.utils import timezone
 from PIL import Image
 
 from .models import (
-    AudioAsset, AudioSession, BackgroundTrack, MediaFolder, NarrationProject, NarrationSegment, ProjectFolder,
-    StudioBatch, StudioBatchItem, VideoMerge, VideoMergeItem, Voice,
+    AudioAsset, AudioSession, BackgroundTrack, FinalVideo, MediaFolder, NarrationProject, NarrationSegment,
+    ProjectFolder, StudioBatch, StudioBatchItem, VideoFolder, VideoMerge, VideoMergeItem, Voice,
     default_animation_settings,
 )
 from .services import (
@@ -1932,6 +1932,10 @@ class ProjectAssemblyRenderTests(MediaTestCase):
 
                 project.refresh_from_db()
                 self.assertEqual(project.status, NarrationProject.Status.READY, project.error_message)
+                final_video = FinalVideo.objects.get(source_project=project)
+                self.assertEqual(final_video.source_type, FinalVideo.SourceType.PROJECT)
+                self.assertEqual(final_video.video_file.name, project.video_file.name)
+                self.assertTrue(final_video.video_file.name.startswith(f"exports/videos/user_{self.user.pk}/"))
                 self.assertEqual(len(intermediate_metadata), 1)
                 self.assertFalse(intermediate_metadata[0]["has_audio"])
                 self.assertEqual(len(commands), 3)
@@ -2499,6 +2503,7 @@ class VideoSceneTests(MediaTestCase):
 
         project.refresh_from_db()
         self.assertEqual(project.status, NarrationProject.Status.READY)
+        self.assertTrue(FinalVideo.objects.filter(source_project=project).exists())
         self.assertTrue(project.video_file.name.endswith(".mp4"))
         self.assertTrue(Path(project.video_file.path).is_file())
         self.assertEqual(run_ffmpeg.call_count, 3)
@@ -3732,6 +3737,10 @@ class VideoMergeTests(MediaTestCase):
         merge.refresh_from_db()
         self.assertEqual(merge.status, VideoMerge.Status.READY)
         self.assertAlmostEqual(merge.duration_seconds, 12.0)
+        final_video = FinalVideo.objects.get(source_merge=merge)
+        self.assertEqual(final_video.source_type, FinalVideo.SourceType.MERGE)
+        self.assertEqual(final_video.video_file.name, merge.output_file.name)
+        self.assertTrue(final_video.video_file.name.startswith(f"exports/videos/user_{self.user.pk}/"))
         concat_call = next(
             call for call in run_ffmpeg.call_args_list
             if call.args[2] == "concaténation des vidéos"
@@ -3821,3 +3830,168 @@ class VideoMergeTests(MediaTestCase):
         self.assertEqual(task, ("video_merge", merge.pk))
         merge.refresh_from_db()
         self.assertEqual(merge.status, VideoMerge.Status.PROCESSING)
+
+
+class FinalVideoLibraryTests(MediaTestCase):
+    def make_final_video(self, name="Rendu final", *, folder=None, project=None, merge=None, user=None):
+        video = FinalVideo.objects.create(
+            user=user or self.user,
+            name=name,
+            duration_seconds=12.5,
+            source_type=FinalVideo.SourceType.MERGE if merge else FinalVideo.SourceType.PROJECT,
+            source_project=project,
+            source_merge=merge,
+            folder=folder,
+        )
+        video.video_file.save("render.mp4", ContentFile(b"final video bytes" * 100), save=True)
+        if project:
+            project.video_file.name = video.video_file.name
+            project.status = NarrationProject.Status.READY
+            project.duration_seconds = video.duration_seconds
+            project.save(update_fields=["video_file", "status", "duration_seconds", "updated_at"])
+        if merge:
+            merge.output_file.name = video.video_file.name
+            merge.status = VideoMerge.Status.READY
+            merge.duration_seconds = video.duration_seconds
+            merge.save(update_fields=["output_file", "status", "duration_seconds", "updated_at"])
+        return video
+
+    def test_backfill_records_existing_project_and_merge_paths_without_moving_files(self):
+        migration = importlib.import_module("studio.migrations.0030_videofolder_finalvideo")
+        project = NarrationProject.objects.create(
+            user=self.user, title="Ancien rendu", status=NarrationProject.Status.READY, duration_seconds=9.0,
+        )
+        project.video_file.save("legacy-project.mp4", ContentFile(b"project video"), save=True)
+        project_path = project.video_file.name
+        merge = VideoMerge.objects.create(
+            user=self.user, status=VideoMerge.Status.READY, duration_seconds=14.0,
+        )
+        merge.output_file.save("legacy-merge.mp4", ContentFile(b"merge video"), save=True)
+        merge_path = merge.output_file.name
+
+        registry = Mock()
+        registry.get_model.side_effect = lambda app, model: {
+            "NarrationProject": NarrationProject,
+            "VideoMerge": VideoMerge,
+            "FinalVideo": FinalVideo,
+        }[model]
+        schema_editor = Mock()
+        schema_editor.connection.alias = "default"
+        migration.backfill_final_videos(registry, schema_editor)
+
+        project_video = FinalVideo.objects.get(source_project=project)
+        merge_video = FinalVideo.objects.get(source_merge=merge)
+        self.assertEqual(project_video.video_file.name, project_path)
+        self.assertEqual(merge_video.video_file.name, merge_path)
+        self.assertTrue(project_video.video_file.storage.exists(project_path))
+        self.assertTrue(merge_video.video_file.storage.exists(merge_path))
+
+    def test_rerender_replaces_the_project_pointer_but_keeps_the_previous_library_file(self):
+        from .video_services import _save_final_video
+
+        project = NarrationProject.objects.create(user=self.user, title="Projet versions")
+        old_video = self.make_final_video("Ancienne version", project=project)
+        old_name = old_video.video_file.name
+        with tempfile.TemporaryDirectory(prefix="final-video-rerender-") as directory:
+            rendered = Path(directory) / "new.mp4"
+            rendered.write_bytes(b"new rendered video" * 100)
+            project.status = NarrationProject.Status.READY
+            project.status_message = "Nouvelle version prête."
+            _save_final_video(project, rendered, 18.0, ["status", "status_message"])
+
+        project.refresh_from_db()
+        old_video.refresh_from_db()
+        self.assertNotEqual(project.video_file.name, old_name)
+        self.assertTrue(old_video.video_file.storage.exists(old_name))
+        self.assertEqual(FinalVideo.objects.filter(source_project=project).count(), 2)
+
+    def test_video_page_searches_filters_and_exposes_preview_and_actions(self):
+        folder = VideoFolder.objects.create(user=self.user, name="Épisodes")
+        matching = self.make_final_video("Épisode final", folder=folder)
+        self.make_final_video("Publicité")
+
+        page = self.client.get("/videos/")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "data-final-video-card")
+        self.assertContains(page, "preload=\"none\"")
+        self.assertContains(page, "Télécharger")
+        self.assertContains(page, "Vidéos")
+
+        searched = self.client.get("/videos/?q=Épisode")
+        self.assertEqual(list(searched.context["videos"]), [matching])
+        in_folder = self.client.get(f"/videos/?folder={folder.pk}")
+        self.assertEqual(list(in_folder.context["videos"]), [matching])
+        root = self.client.get("/videos/?folder=")
+        self.assertEqual([video.name for video in root.context["videos"]], ["Publicité"])
+
+    def test_video_folder_crud_and_deletion_returns_videos_to_root(self):
+        video = self.make_final_video()
+        headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
+
+        created = self.client.post("/video-folders/create/", {"name": "Vacances"}, **headers)
+        self.assertEqual(created.status_code, 200)
+        folder = VideoFolder.objects.get(user=self.user, name="Vacances")
+        moved = self.client.post(f"/videos/{video.pk}/move/", {"folder_id": folder.pk}, **headers)
+        self.assertTrue(moved.json()["ok"])
+        renamed = self.client.post(
+            f"/video-folders/{folder.pk}/rename/", {"name": "Voyages"}, **headers,
+        )
+        self.assertTrue(renamed.json()["ok"])
+        self.assertEqual(VideoFolder.objects.get(pk=folder.pk).name, "Voyages")
+
+        deleted = self.client.post(
+            f"/video-folders/{folder.pk}/delete/", {"confirm": "1"}, **headers,
+        )
+        self.assertEqual(deleted.json()["redirect_url"], "/videos/")
+        video.refresh_from_db()
+        self.assertIsNone(video.folder_id)
+
+    def test_rename_download_and_delete_final_video_clear_current_source_reference(self):
+        project = NarrationProject.objects.create(user=self.user, title="Mon projet")
+        video = self.make_final_video("Ancien nom", project=project)
+
+        renamed = self.client.post(f"/videos/{video.pk}/rename/", {"name": "Version finale"})
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json()["name"], "Version finale")
+        download = self.client.get(f"/videos/{video.pk}/download/")
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.get("Content-Type"), "video/mp4")
+
+        filename = video.video_file.name
+        with self.captureOnCommitCallbacks(execute=True):
+            deleted = self.client.post(
+                f"/videos/{video.pk}/delete/", {"confirm": "1"},
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertFalse(FinalVideo.objects.filter(pk=video.pk).exists())
+        project.refresh_from_db()
+        self.assertFalse(project.video_file)
+        self.assertEqual(project.status, NarrationProject.Status.DRAFT)
+        self.assertFalse(video.video_file.storage.exists(filename))
+
+    def test_deleting_source_project_keeps_final_video_file_and_sets_source_null(self):
+        project = NarrationProject.objects.create(user=self.user, title="À supprimer")
+        video = self.make_final_video("Export conservé", project=project)
+        filename = video.video_file.name
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/projects/{project.pk}/delete/", {"confirm": "1", "next": "/videos/"},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        video.refresh_from_db()
+        self.assertIsNone(video.source_project_id)
+        self.assertTrue(video.video_file.storage.exists(filename))
+
+    def test_video_library_actions_are_isolated_by_user(self):
+        other_user = get_user_model().objects.create_user(username="final-video-owner", password="SafePass123!x")
+        foreign_folder = VideoFolder.objects.create(user=other_user, name="Privé")
+        foreign_video = self.make_final_video("Vidéo privée", folder=foreign_folder, user=other_user)
+
+        self.assertEqual(self.client.post(f"/videos/{foreign_video.pk}/rename/", {"name": "Intrusion"}).status_code, 404)
+        self.assertEqual(self.client.post(f"/videos/{foreign_video.pk}/move/", {"folder_id": ""}).status_code, 404)
+        self.assertEqual(self.client.post(f"/videos/{foreign_video.pk}/delete/", {"confirm": "1"}).status_code, 404)
+        self.assertEqual(self.client.get(f"/videos/{foreign_video.pk}/download/").status_code, 404)
+        self.assertEqual(self.client.post(f"/video-folders/{foreign_folder.pk}/rename/", {"name": "Non"}).status_code, 404)

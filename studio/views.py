@@ -24,12 +24,14 @@ from django.urls import reverse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from PIL import Image, UnidentifiedImageError
 
 from .models import (
     ANIMATION_EFFECTS, ANIMATION_LEVEL_CHOICES, AudioAsset, AudioSession, BackgroundTrack, NarrationProject,
-    MediaFolder, NarrationSegment, ProjectFolder, StudioBatch, StudioBatchItem, VideoMerge, VideoMergeItem, Voice,
+    FinalVideo, MediaFolder, NarrationSegment, ProjectFolder, StudioBatch, StudioBatchItem, VideoFolder,
+    VideoMerge, VideoMergeItem, Voice,
     default_animation_settings, default_assembly_animation_settings, legacy_animation_settings,
 )
 from .services import (
@@ -227,6 +229,11 @@ def _safe_delete_media_file(file_field):
 
     if NarrationSegment.objects.filter(Q(image=name) | Q(video_clip=name)).exists():
         logger.debug("Conservation du média partagé %s : il est encore référencé.", name)
+        return
+    if (FinalVideo.objects.filter(video_file=name).exists()
+            or NarrationProject.objects.filter(video_file=name).exists()
+            or VideoMerge.objects.filter(output_file=name).exists()):
+        logger.debug("Conservation de la vidéo partagée %s : elle est encore référencée.", name)
         return
 
     try:
@@ -809,6 +816,190 @@ def video_merge_download(request, merge_id):
         filename=f"assemblage-{merge.pk}.mp4",
         content_type="video/mp4",
     )
+
+
+@login_required
+@require_GET
+def videos(request):
+    videos_qs = FinalVideo.objects.filter(user=request.user).select_related(
+        "folder", "source_project", "source_merge",
+    )
+    query = (request.GET.get("q") or "").strip()[:160]
+    if query:
+        videos_qs = videos_qs.filter(name__icontains=query)
+
+    folder_filter_active = "folder" in request.GET
+    folder_filter = request.GET.get("folder") if folder_filter_active else None
+    selected_folder = None
+    if folder_filter_active:
+        if folder_filter == "":
+            videos_qs = videos_qs.filter(folder__isnull=True)
+        else:
+            try:
+                folder_id = int(folder_filter)
+            except (TypeError, ValueError):
+                raise Http404
+            selected_folder = get_object_or_404(VideoFolder, pk=folder_id, user=request.user)
+            videos_qs = videos_qs.filter(folder=selected_folder)
+
+    per_page = get_per_page(request)
+    video_page, page_response = _page_or_redirect(request, videos_qs, per_page)
+    if page_response:
+        return page_response
+    folders = VideoFolder.objects.filter(user=request.user).annotate(
+        video_count=Count("videos"),
+    ).order_by("name", "id")
+    return render(request, "studio/videos.html", {
+        "video_page": video_page,
+        "videos": video_page.object_list,
+        "video_total": video_page.paginator.count,
+        "video_per_page": per_page,
+        "video_folders": folders,
+        "selected_folder": selected_folder,
+        "folder_filter_active": folder_filter_active,
+        "folder_filter": folder_filter,
+        "pagination_params": _pagination_params(request, preserve=("folder", "q")),
+        "query": query,
+    })
+
+
+def _video_folder_action_response(request, *, message, status=200, folder_id=None):
+    if request.headers.get("x-requested-with") == "XMLHttpRequest":
+        payload = {"ok": status < 400, "message": message, "folder_id": folder_id}
+        if status >= 400:
+            payload["error"] = message
+        return JsonResponse(payload, status=status)
+    if status >= 400:
+        return HttpResponseBadRequest(message)
+    return redirect(_safe_return_url(request, reverse("videos")))
+
+
+@login_required
+@require_POST
+def create_video_folder(request):
+    name = (request.POST.get("name") or "").strip()
+    if not name:
+        return _video_folder_action_response(request, message="Le nom du dossier est obligatoire.", status=400)
+    if len(name) > 120:
+        return _video_folder_action_response(request, message="Le nom du dossier ne peut pas dépasser 120 caractères.", status=400)
+    folder = VideoFolder.objects.create(user=request.user, name=name)
+    return _video_folder_action_response(request, message="Dossier vidéo créé.", folder_id=folder.pk)
+
+
+@login_required
+@require_POST
+def rename_video_folder(request, folder_id):
+    folder = get_object_or_404(VideoFolder, pk=folder_id, user=request.user)
+    name = (request.POST.get("name") or "").strip()
+    if not name:
+        return _video_folder_action_response(request, message="Le nom du dossier est obligatoire.", status=400)
+    if len(name) > 120:
+        return _video_folder_action_response(request, message="Le nom du dossier ne peut pas dépasser 120 caractères.", status=400)
+    folder.name = name
+    folder.save(update_fields=["name"])
+    return _video_folder_action_response(request, message="Dossier vidéo renommé.", folder_id=folder.pk)
+
+
+@login_required
+@require_POST
+def delete_video_folder(request, folder_id):
+    folder = get_object_or_404(VideoFolder, pk=folder_id, user=request.user)
+    if request.POST.get("confirm") != "1":
+        return _video_folder_action_response(request, message="Confirmation manquante.", status=400)
+    folder.delete()
+    messages.success(request, "Dossier vidéo supprimé. Les vidéos sont revenues à la racine.")
+    if request.headers.get("x-requested-with") == "XMLHttpRequest":
+        return JsonResponse({"ok": True, "redirect_url": reverse("videos")})
+    return redirect(_safe_return_url(request, reverse("videos")))
+
+
+@login_required
+@require_POST
+def move_final_video(request, video_id):
+    video = get_object_or_404(FinalVideo, pk=video_id, user=request.user)
+    raw_folder_id = request.POST.get("folder_id", "")
+    if raw_folder_id:
+        try:
+            folder_id = int(raw_folder_id)
+        except (TypeError, ValueError):
+            return JsonResponse({"ok": False, "error": "Dossier vidéo invalide."}, status=400)
+        folder = get_object_or_404(VideoFolder, pk=folder_id, user=request.user)
+    else:
+        folder = None
+    video.folder = folder
+    video.save(update_fields=["folder"])
+    return JsonResponse({"ok": True, "folder_id": folder.pk if folder else None})
+
+
+@login_required
+@require_POST
+def rename_final_video(request, video_id):
+    video = get_object_or_404(FinalVideo, pk=video_id, user=request.user)
+    name = (request.POST.get("name") or "").strip()
+    if not name:
+        return JsonResponse({"ok": False, "error": "Le nom de la vidéo est obligatoire."}, status=400)
+    if len(name) > 160:
+        return JsonResponse({"ok": False, "error": "Le nom ne peut pas dépasser 160 caractères."}, status=400)
+    video.name = name
+    video.save(update_fields=["name"])
+    return JsonResponse({"ok": True, "name": video.name})
+
+
+@login_required
+@require_GET
+def download_final_video(request, video_id):
+    video = get_object_or_404(FinalVideo, pk=video_id, user=request.user)
+    if not video.video_file or not video.video_file.name:
+        raise Http404
+    return FileResponse(
+        video.video_file.open("rb"),
+        as_attachment=request.GET.get("inline") != "1",
+        filename=f"{slugify(video.name) or 'video'}.mp4",
+        content_type="video/mp4",
+    )
+
+
+@login_required
+@require_POST
+def delete_final_video(request, video_id):
+    with transaction.atomic():
+        video = get_object_or_404(
+            FinalVideo.objects.select_for_update(), pk=video_id, user=request.user,
+        )
+        if request.POST.get("confirm") != "1":
+            return JsonResponse({"ok": False, "error": "Confirmation manquante."}, status=400)
+        storage_name = (video.video_file.storage, video.video_file.name)
+        if video.source_project_id:
+            project = NarrationProject.objects.select_for_update().filter(
+                pk=video.source_project_id, user=request.user,
+            ).first()
+            if project and project.video_file.name == video.video_file.name:
+                project.video_file = ""
+                project.duration_seconds = 0
+                fields = ["video_file", "duration_seconds", "updated_at"]
+                if project.status == NarrationProject.Status.READY:
+                    project.status = NarrationProject.Status.DRAFT
+                    project.status_message = "La vidéo finale a été supprimée de la bibliothèque."
+                    fields.extend(["status", "status_message"])
+                project.save(update_fields=fields)
+        if video.source_merge_id:
+            merge = VideoMerge.objects.select_for_update().filter(
+                pk=video.source_merge_id, user=request.user,
+            ).first()
+            if merge and merge.output_file.name == video.video_file.name:
+                merge.output_file = ""
+                fields = ["output_file", "updated_at"]
+                if merge.status == VideoMerge.Status.READY:
+                    merge.status = VideoMerge.Status.ERROR
+                    merge.status_message = "La vidéo finale a été supprimée de la bibliothèque."
+                    fields.extend(["status", "status_message"])
+                merge.save(update_fields=fields)
+        video.delete()
+        _schedule_storage_cleanup([storage_name])
+    if request.headers.get("x-requested-with") == "XMLHttpRequest":
+        return JsonResponse({"ok": True, "message": "Vidéo supprimée."})
+    messages.success(request, "Vidéo supprimée.")
+    return redirect(_safe_return_url(request, reverse("videos")))
 
 
 def _folder_action_response(request, *, message, status=200, folder_id=None):

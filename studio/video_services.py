@@ -1,6 +1,7 @@
 """Local FFmpeg rendering for narrated scenes and imported video clips."""
 import hashlib
 import json
+import logging
 import math
 import shlex
 import shutil
@@ -13,11 +14,11 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.files import File
-from django.db import close_old_connections
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from .models import (
-    AudioAsset, NarrationProject, NarrationSegment, VideoMerge, VideoMergeItem,
+    AudioAsset, FinalVideo, NarrationProject, NarrationSegment, VideoMerge, VideoMergeItem,
     default_assembly_animation_settings,
 )
 from .services import _ffmpeg_path, wav_duration
@@ -32,6 +33,58 @@ VIDEO_ENCODER_CHECK_TIMEOUT_SECONDS = 15
 
 _VIDEO_ENCODER_CACHE = {}
 _VIDEO_ENCODER_LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
+
+
+def _safe_delete_video_file(storage, name):
+    if not name:
+        return
+    if (FinalVideo.objects.filter(video_file=name).exists()
+            or NarrationProject.objects.filter(video_file=name).exists()
+            or VideoMerge.objects.filter(output_file=name).exists()):
+        return
+    try:
+        storage.delete(name)
+    except Exception:
+        logger.exception("Impossible de supprimer le fichier vidéo %s.", name)
+
+
+def _save_final_video(source, output, duration, update_fields):
+    is_merge = isinstance(source, VideoMerge)
+    source_field_name = "output_file" if is_merge else "video_file"
+    source_field = getattr(source, source_field_name)
+    old_storage = source_field.storage
+    old_name = source_field.name
+    final_video = FinalVideo(
+        user_id=source.user_id,
+        name=(f"Assemblage {source.pk}" if is_merge else source.title)[:160],
+        duration_seconds=max(0, float(duration or 0)),
+        source_type=FinalVideo.SourceType.MERGE if is_merge else FinalVideo.SourceType.PROJECT,
+        source_merge=source if is_merge else None,
+        source_project=None if is_merge else source,
+    )
+    stored_name = ""
+    try:
+        with transaction.atomic():
+            with output.open("rb") as stream:
+                final_video.video_file.save("video.mp4", File(stream), save=False)
+            stored_name = final_video.video_file.name
+            final_video.save()
+            source_field.name = stored_name
+            source.duration_seconds = max(0, float(duration or 0))
+            source.save(update_fields=list(dict.fromkeys([
+                *update_fields, source_field_name, "duration_seconds", "updated_at",
+            ])))
+    except Exception:
+        if stored_name:
+            try:
+                final_video.video_file.storage.delete(stored_name)
+            except Exception:
+                logger.exception("Nettoyage de la nouvelle vidéo finale impossible : %s", stored_name)
+        raise
+    if old_name and old_name != stored_name:
+        transaction.on_commit(lambda: _safe_delete_video_file(old_storage, old_name))
+    return final_video
 
 
 class _FFmpegCommandError(RuntimeError):
@@ -1209,8 +1262,6 @@ def render_video_merge(merge_id):
             if abs(float(result_metadata["duration"]) - total_duration) > max(0.15, len(sources) * 0.05):
                 raise RuntimeError("La durée de la vidéo assemblée ne correspond pas à la somme des sources.")
 
-            with output.open("rb") as stream:
-                merge.output_file.save(f"assemblage-{merge.pk}.mp4", File(stream), save=False)
             merge.duration_seconds = float(result_metadata["duration"])
             merge.status = VideoMerge.Status.READY
             merge.progress_percent = 100
@@ -1221,7 +1272,7 @@ def render_video_merge(merge_id):
             merge.error_message = ""
             merge.queued_at = None
             merge.finished_at = timezone.now()
-            merge.save(update_fields=[
+            _save_final_video(merge, output, merge.duration_seconds, [
                 "output_file", "duration_seconds", "status", "progress_percent", "status_message",
                 "error_message", "queued_at", "finished_at", "updated_at",
             ])
@@ -1301,10 +1352,6 @@ def render_video_assembly(project_id):
                 raise RuntimeError("FFmpeg n’a pas produit de fichier MP4 valide.")
             check_job_cancellation(project_id)
             project.refresh_from_db()
-            if project.video_file:
-                project.video_file.delete(save=False)
-            with output.open("rb") as stream:
-                project.video_file.save(f"montage-{project.pk}.mp4", File(stream), save=False)
             project.duration_seconds = total_duration
             project.status = NarrationProject.Status.READY
             project.status_message = f"Assemblage prêt · {len(scenes)} clip(s) · son d’origine conservé · {project.video_format}."
@@ -1313,7 +1360,7 @@ def render_video_assembly(project_id):
             project.current_segment = len(scenes)
             project.total_segments = len(scenes)
             project.finished_at = timezone.now()
-            project.save(update_fields=[
+            _save_final_video(project, output, total_duration, [
                 "video_file", "duration_seconds", "status", "status_message", "error_message",
                 "progress_percent", "current_segment", "total_segments", "finished_at", "updated_at",
             ])
@@ -1552,10 +1599,6 @@ def render_project_assembly(project_id):
 
             check_job_cancellation(project_id)
             project.refresh_from_db()
-            if project.video_file:
-                project.video_file.delete(save=False)
-            with output.open("rb") as stream:
-                project.video_file.save(f"assemblage-{project.pk}.mp4", File(stream), save=False)
             project.duration_seconds = inputs["duration"]
             project.status = NarrationProject.Status.READY
             project.status_message = (
@@ -1566,7 +1609,7 @@ def render_project_assembly(project_id):
             project.current_segment = len(boundaries)
             project.total_segments = len(boundaries)
             project.finished_at = timezone.now()
-            project.save(update_fields=[
+            _save_final_video(project, output, inputs["duration"], [
                 "video_file", "duration_seconds", "status", "status_message", "error_message",
                 "progress_percent", "current_segment", "total_segments", "finished_at", "updated_at",
             ])
@@ -1674,10 +1717,6 @@ def render_video_narration(project_id):
                 )
             check_job_cancellation(project_id)
             project.refresh_from_db()
-            if project.video_file:
-                project.video_file.delete(save=False)
-            with output.open("rb") as stream:
-                project.video_file.save(f"narration-video-{project.pk}.mp4", File(stream), save=False)
             project.duration_seconds = total_voice_duration
             project.status = NarrationProject.Status.READY
             project.status_message = f"Narration vidéo prête · {len(scenes)} clip(s) · {project.video_format}."
@@ -1686,7 +1725,7 @@ def render_video_narration(project_id):
             project.current_segment = len(scenes)
             project.total_segments = len(scenes)
             project.finished_at = timezone.now()
-            project.save(update_fields=[
+            _save_final_video(project, output, total_voice_duration, [
                 "video_file", "duration_seconds", "status", "status_message", "error_message",
                 "progress_percent", "current_segment", "total_segments", "finished_at", "updated_at",
             ])
@@ -1784,17 +1823,13 @@ def render_project_video(project_id):
                 )
             check_job_cancellation(project_id)
             project.refresh_from_db()
-            if project.video_file:
-                project.video_file.delete(save=False)
-            with output.open("rb") as stream:
-                project.video_file.save(f"narration-{project.pk}.mp4", File(stream), save=False)
             project.status = NarrationProject.Status.READY
             project.status_message = f"Vidéo MP4 prête · {len(scenes)} scène(s) · {project.video_format}."
             project.error_message = ""
             project.progress_percent = 100
             project.current_segment = len(scenes)
             project.finished_at = timezone.now()
-            project.save(update_fields=[
+            _save_final_video(project, output, total_duration, [
                 "video_file", "status", "status_message", "error_message", "progress_percent",
                 "current_segment", "finished_at", "updated_at",
             ])

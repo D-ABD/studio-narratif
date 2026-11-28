@@ -249,6 +249,64 @@
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
 
+    const createVideoFolder = target.closest('[data-video-folder-create]');
+    if (createVideoFolder) {
+      const name = window.prompt('Nom du nouveau dossier vidéo :');
+      if (name === null) return;
+      try {
+        await postFolderAction(createVideoFolder.dataset.createVideoFolderUrl, {name: name.trim()});
+        window.location.reload();
+      } catch (error) { window.alert(error.message); }
+      return;
+    }
+
+    const renameVideoFolder = target.closest('[data-video-folder-rename]');
+    if (renameVideoFolder) {
+      const name = window.prompt('Nouveau nom du dossier vidéo :', renameVideoFolder.dataset.folderName || '');
+      if (name === null) return;
+      try {
+        await postFolderAction(renameVideoFolder.dataset.folderRenameUrl, {name: name.trim()});
+        window.location.reload();
+      } catch (error) { window.alert(error.message); }
+      return;
+    }
+
+    const deleteVideoFolder = target.closest('[data-video-folder-delete]');
+    if (deleteVideoFolder) {
+      const name = deleteVideoFolder.dataset.folderName || '';
+      if (!window.confirm(`Supprimer le dossier vidéo « ${name} » ? Les vidéos seront déplacées à la racine.`)) return;
+      try {
+        const data = await postFolderAction(deleteVideoFolder.dataset.folderDeleteUrl, {confirm: '1'});
+        if (data.redirect_url) window.location.href = data.redirect_url;
+        else window.location.reload();
+      } catch (error) { window.alert(error.message); }
+      return;
+    }
+
+    const renameFinalVideo = target.closest('[data-final-video-rename]');
+    if (renameFinalVideo) {
+      const name = window.prompt('Nouveau nom de la vidéo :', renameFinalVideo.dataset.videoName || '');
+      if (name === null) return;
+      try {
+        const data = await postFolderAction(renameFinalVideo.dataset.renameUrl, {name: name.trim()});
+        const card = renameFinalVideo.closest('[data-final-video-card]');
+        const title = card?.querySelector('[data-final-video-name]');
+        if (title) title.textContent = data.name;
+        renameFinalVideo.dataset.videoName = data.name;
+      } catch (error) { window.alert(error.message); }
+      return;
+    }
+
+    const deleteFinalVideo = target.closest('[data-final-video-delete]');
+    if (deleteFinalVideo) {
+      if (!window.confirm('Supprimer définitivement cette vidéo finale ?')) return;
+      try {
+        await postFolderAction(deleteFinalVideo.dataset.deleteUrl, {confirm: '1'});
+        window.location.reload();
+      } catch (error) { window.alert(error.message); }
+      return;
+    }
+
     const createButton = target.closest('[data-folder-create]');
     if (createButton) {
       const name = window.prompt('Nom du nouveau dossier :');
@@ -312,7 +370,7 @@
 
   document.addEventListener('change', async event => {
     const select = event.target instanceof HTMLSelectElement ? event.target : null;
-    if (!select?.matches('[data-project-folder-move], [data-media-folder-move]')) return;
+    if (!select?.matches('[data-project-folder-move], [data-media-folder-move], [data-final-video-move]')) return;
     select.disabled = true;
     try {
       await postFolderAction(select.dataset.moveUrl, {folder_id: select.value});

@@ -107,6 +107,10 @@ def video_merge_upload_to(instance, filename):
     return f"exports/merge/user_{instance.user_id}/{uuid.uuid4().hex}.mp4"
 
 
+def final_video_upload_to(instance, filename):
+    return f"exports/videos/user_{instance.user_id}/{uuid.uuid4().hex}.mp4"
+
+
 class MediaFolder(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="media_folders")
     name = models.CharField("nom", max_length=120)
@@ -378,6 +382,46 @@ class VideoMerge(models.Model):
 
     def __str__(self):
         return f"Assemblage vidéo #{self.pk} · {self.user}"
+
+
+class VideoFolder(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="video_folders")
+    name = models.CharField("nom", max_length=120)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["name", "id"]
+
+    def __str__(self):
+        return self.name
+
+
+class FinalVideo(models.Model):
+    class SourceType(models.TextChoices):
+        PROJECT = "project", "Projet"
+        MERGE = "merge", "Assemblage"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="final_videos")
+    folder = models.ForeignKey(
+        VideoFolder, null=True, blank=True, on_delete=models.SET_NULL, related_name="videos",
+    )
+    name = models.CharField("nom", max_length=160)
+    video_file = models.FileField("vidéo finale", upload_to=final_video_upload_to)
+    duration_seconds = models.FloatField("durée en secondes", default=0, validators=[MinValueValidator(0)])
+    source_type = models.CharField(max_length=12, choices=SourceType.choices)
+    source_project = models.ForeignKey(
+        "NarrationProject", null=True, blank=True, on_delete=models.SET_NULL, related_name="final_videos",
+    )
+    source_merge = models.ForeignKey(
+        VideoMerge, null=True, blank=True, on_delete=models.SET_NULL, related_name="final_videos",
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return self.name
 
 
 class VideoMergeItem(models.Model):

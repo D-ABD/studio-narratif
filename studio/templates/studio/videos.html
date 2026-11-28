@@ -1,0 +1,108 @@
+{% extends "studio/base.html" %}
+{% block title %}Vidéos finales · Petit Studio{% endblock %}
+{% block heading %}Vidéos finales{% endblock %}
+{% block content %}
+<style>
+  .videos-page { display:grid; gap:14px; max-width:1180px; margin:0 auto; }
+  .videos-toolbar, .videos-filters, .final-video-actions { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+  .videos-toolbar { justify-content:space-between; }
+  .videos-count, .final-video-meta, .final-video-source { color:#929BAA; font-size:11px; }
+  .videos-filters { padding:12px; border:1px solid #293241; border-radius:12px; background:#151A22; }
+  .videos-filters input, .videos-filters select, .final-video-actions select {
+    min-height:36px; padding:6px 10px; border:1px solid #303A49; border-radius:8px;
+    color:#E1E5EB; background:#111720;
+  }
+  .videos-filters input { flex:1 1 220px; }
+  .videos-filters select { min-width:170px; }
+  .video-folder-list { display:flex; flex-wrap:wrap; gap:7px; }
+  .video-folder-chip { display:inline-flex; align-items:center; gap:8px; padding:6px 9px; border:1px solid #303A49; border-radius:9px; color:#C8D0DA; background:#151A22; font-size:11px; }
+  .video-folder-chip small { color:#929BAA; }
+  .video-folder-chip button, .final-video-actions button { border:0; color:#FFC65D; background:transparent; cursor:pointer; }
+  .final-video-list { display:grid; gap:10px; }
+  .final-video-card { display:grid; grid-template-columns:minmax(170px, 270px) minmax(0, 1fr); gap:14px; padding:13px; border:1px solid #293241; border-radius:12px; background:#151A22; }
+  .final-video-card video { display:block; width:100%; max-height:170px; border-radius:8px; background:#090B10; }
+  .final-video-copy { min-width:0; display:grid; align-content:start; gap:7px; }
+  .final-video-title { margin:0; overflow-wrap:anywhere; color:#E3E7ED; font-size:14px; }
+  .final-video-actions { margin-top:4px; }
+  .final-video-actions .danger { color:#F49A92; }
+  .final-video-empty { padding:22px; border:1px dashed #394454; border-radius:12px; color:#929BAA; text-align:center; }
+  @media(max-width:650px) { .final-video-card { grid-template-columns:1fr; } .final-video-card video { max-height:220px; } }
+</style>
+
+<main class="videos-page">
+  <section class="card">
+    <div class="videos-toolbar">
+      <div>
+        {% if selected_folder %}<strong>▰ {{ selected_folder.name }}</strong>
+        {% elif folder_filter_active %}<strong>⌂ Racine</strong>
+        {% else %}<strong>Toutes les vidéos</strong>{% endif %}
+        <span class="videos-count">· {{ video_total }} vidéo{{ video_total|pluralize:"s" }}</span>
+      </div>
+      <button class="button button-primary button-small" type="button" data-video-folder-create data-create-video-folder-url="{% url 'create_video_folder' %}">＋ Nouveau dossier</button>
+    </div>
+
+    {% if video_folders %}
+    <div class="video-folder-list" aria-label="Dossiers vidéo">
+      {% for folder in video_folders %}
+      <span class="video-folder-chip">
+        <a href="{% url 'videos' %}?folder={{ folder.id }}">▰ {{ folder.name }}</a>
+        <small>{{ folder.video_count }}</small>
+        <button type="button" data-video-folder-rename data-folder-name="{{ folder.name }}" data-folder-rename-url="{% url 'rename_video_folder' folder.id %}" aria-label="Renommer {{ folder.name }}">✎</button>
+        <button type="button" data-video-folder-delete data-folder-name="{{ folder.name }}" data-folder-delete-url="{% url 'delete_video_folder' folder.id %}" aria-label="Supprimer {{ folder.name }}">×</button>
+      </span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <form class="videos-filters" method="get" action="{% url 'videos' %}">
+      <input type="search" name="q" value="{{ query }}" maxlength="160" placeholder="Rechercher une vidéo…" aria-label="Rechercher par nom">
+      <label for="videoFolderFilter">Dossier</label>
+      <select id="videoFolderFilter" name="folder">
+        <option value="all" {% if not folder_filter_active %}selected{% endif %}>Tous les dossiers</option>
+        <option value="" {% if folder_filter_active and folder_filter == "" %}selected{% endif %}>Racine</option>
+        {% for folder in video_folders %}<option value="{{ folder.id }}" {% if selected_folder and selected_folder.id == folder.id %}selected{% endif %}>{{ folder.name }}</option>{% endfor %}
+      </select>
+      <button class="button button-secondary button-small" type="submit">Filtrer</button>
+      <label for="videoPageSize">Par page</label>
+      <select id="videoPageSize" name="per_page">
+        <option value="5" {% if video_per_page == 5 %}selected{% endif %}>5</option>
+        <option value="10" {% if video_per_page == 10 %}selected{% endif %}>10</option>
+        <option value="20" {% if video_per_page == 20 %}selected{% endif %}>20</option>
+      </select>
+    </form>
+  </section>
+
+  <section class="final-video-list" data-final-video-list aria-label="Bibliothèque de vidéos finales">
+    {% for video in videos %}
+    <article class="final-video-card" data-final-video-card data-video-id="{{ video.id }}">
+      <video controls playsinline preload="none" src="{% url 'download_final_video' video.id %}?inline=1" aria-label="Aperçu vidéo : {{ video.name }}"></video>
+      <div class="final-video-copy">
+        <h2 class="final-video-title" data-final-video-name>{{ video.name }}</h2>
+        <span class="final-video-meta">{{ video.duration_seconds|floatformat:1 }} s · {{ video.created_at|date:"d/m/Y à H:i" }}</span>
+        <span class="final-video-source">Source : {% if video.source_project_id %}<a href="{% url 'project_detail' video.source_project_id %}">Projet · {{ video.source_project.title }}</a>{% elif video.source_merge_id %}Assemblage #{{ video.source_merge_id }}{% else %}source supprimée{% endif %}</span>
+        <div class="final-video-actions">
+          <label for="final-video-folder-{{ video.id }}">Dossier</label>
+          <select id="final-video-folder-{{ video.id }}" data-final-video-move data-move-url="{% url 'move_final_video' video.id %}" data-current-folder="{{ video.folder_id|default_if_none:'' }}" aria-label="Déplacer {{ video.name }}">
+            <option value="" {% if not video.folder_id %}selected{% endif %}>Racine</option>
+            {% for folder in video_folders %}<option value="{{ folder.id }}" {% if video.folder_id == folder.id %}selected{% endif %}>{{ folder.name }}</option>{% endfor %}
+          </select>
+          <button type="button" data-final-video-rename data-video-name="{{ video.name }}" data-rename-url="{% url 'rename_final_video' video.id %}">Renommer</button>
+          <a class="button button-secondary button-small" href="{% url 'download_final_video' video.id %}">Télécharger</a>
+          <button class="danger" type="button" data-final-video-delete data-delete-url="{% url 'delete_final_video' video.id %}">Supprimer</button>
+        </div>
+      </div>
+    </article>
+    {% empty %}
+    <div class="final-video-empty">Aucune vidéo finale ne correspond à ces critères.</div>
+    {% endfor %}
+  </section>
+
+  {% if video_page.has_other_pages %}
+  <nav class="pagination-controls" aria-label="Pagination des vidéos">
+    {% if video_page.has_previous %}<a href="?{{ pagination_params }}&amp;page={{ video_page.previous_page_number }}" rel="prev">← Précédent</a>{% endif %}
+    <span>Page {{ video_page.number }} / {{ video_page.paginator.num_pages }}</span>
+    {% if video_page.has_next %}<a href="?{{ pagination_params }}&amp;page={{ video_page.next_page_number }}" rel="next">Suivant →</a>{% endif %}
+  </nav>
+  {% endif %}
+</main>
+{% endblock %}
