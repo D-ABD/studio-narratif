@@ -45,7 +45,15 @@
   <section class="card">
     <div class="section-title"><div><span class="step-number">♫</span><h2>{% if selected_media_folder %}{{ selected_media_folder.name }}{% else %}Mes audios{% endif %}</h2></div><span class="muted small">{{ audio_page.paginator.count }} fichier{{ audio_page.paginator.count|pluralize:"s" }}</span>
       <div class="media-folder-actions"><a href="?folder=" title="Afficher les audios à la racine">Racine</a><button class="button button-secondary button-small media-folder-create" type="button" data-folder-create data-create-folder-url="{% url 'create_media_folder' %}">＋ Nouveau dossier</button></div>
-      <form class="list-page-size" method="get" action="{% url 'audios' %}">{% if media_folder_filter_active %}<input type="hidden" name="folder" value="{{ media_folder_filter }}">{% endif %}<label for="audioPageSize">Par page</label><select id="audioPageSize" name="per_page"><option value="5" {% if audio_per_page == 5 %}selected{% endif %}>5</option><option value="10" {% if audio_per_page == 10 %}selected{% endif %}>10</option><option value="20" {% if audio_per_page == 20 %}selected{% endif %}>20</option></select><button type="submit">Appliquer</button></form>
+      <form class="list-search" method="get" action="{% url 'audios' %}">
+        <label class="sr-only" for="audioSearch">Rechercher un audio</label>
+        <input id="audioSearch" type="search" name="q" value="{{ query }}" maxlength="160" placeholder="Rechercher un audio...">
+        {% if media_folder_filter_active %}<input type="hidden" name="folder" value="{{ media_folder_filter }}">{% endif %}
+        <input type="hidden" name="per_page" value="{{ audio_per_page }}">
+        <button class="button button-secondary button-small" type="submit">Rechercher</button>
+        {% if query %}<a class="button button-secondary button-small" href="?{% if media_folder_filter_active %}folder={{ media_folder_filter|urlencode }}&amp;{% endif %}per_page={{ audio_per_page }}">Effacer</a>{% endif %}
+      </form>
+      <form class="list-page-size" method="get" action="{% url 'audios' %}">{% if media_folder_filter_active %}<input type="hidden" name="folder" value="{{ media_folder_filter }}">{% endif %}{% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}<label for="audioPageSize">Par page</label><select id="audioPageSize" name="per_page"><option value="5" {% if audio_per_page == 5 %}selected{% endif %}>5</option><option value="10" {% if audio_per_page == 10 %}selected{% endif %}>10</option><option value="20" {% if audio_per_page == 20 %}selected{% endif %}>20</option></select><button type="submit">Appliquer</button></form>
       <a class="button button-secondary button-small" href="">↻ Actualiser</a>
     </div>
     {% if audio_assets %}

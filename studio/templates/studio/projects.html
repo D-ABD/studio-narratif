@@ -30,12 +30,17 @@
   <div class="projects-page-intro">
     {% if selected_folder %}<span class="projects-folder-heading">▰ {{ selected_folder.name }}</span>{% elif folder_filter_active %}<span class="projects-folder-heading">⌂ Racine</span>{% else %}<span class="projects-folder-heading">Tous les projets</span>{% endif %}
     <span>{{ project_total }} projet{{ project_total|pluralize:"s" }}</span>
-    <form method="post" action="{% url 'launch_projects' %}" data-project-launch-form data-selection-key="project-launch-selection-{{ user.pk }}">
-      {% csrf_token %}
-      <button class="button button-primary button-small" type="submit" data-project-launch-submit hidden>Lancer la sélection (0)</button>
+    <form class="list-search" method="get" action="{% url 'project_list' %}">
+      <label class="sr-only" for="projectSearch">Rechercher un projet</label>
+      <input id="projectSearch" type="search" name="q" value="{{ query }}" maxlength="160" placeholder="Rechercher un projet...">
+      {% if folder_filter_active %}<input type="hidden" name="folder" value="{{ folder_filter }}">{% endif %}
+      <input type="hidden" name="per_page" value="{{ project_per_page }}">
+      <button class="button button-secondary button-small" type="submit">Rechercher</button>
+      {% if query %}<a class="button button-secondary button-small" href="?{% if folder_filter_active %}folder={{ folder_filter|urlencode }}&amp;{% endif %}per_page={{ project_per_page }}">Effacer</a>{% endif %}
     </form>
     <form class="list-page-size" method="get" action="{% url 'project_list' %}">
       {% if folder_filter_active %}<input type="hidden" name="folder" value="{{ folder_filter }}">{% endif %}
+      {% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}
       <label for="projectPageSize">Par page</label>
       <select id="projectPageSize" name="per_page">
         <option value="5" {% if project_per_page == 5 %}selected{% endif %}>5</option>
@@ -47,6 +52,14 @@
     <a class="button button-secondary button-small" href="">↻ Actualiser</a>
   </div>
   <div class="project-launch-results" data-project-launch-results role="status" aria-live="polite" hidden></div>
+  <form class="project-launch-banner" method="post" action="{% url 'launch_projects' %}" data-project-launch-form data-selection-key="project-launch-selection-{{ user.pk }}" hidden>
+    {% csrf_token %}
+    <span class="project-launch-selection-count" data-project-launch-count aria-live="polite">0 projet sélectionné</span>
+    <div class="project-launch-banner-actions">
+      <button class="button button-primary" type="submit" data-project-launch-submit>Lancer la sélection (0)</button>
+      <button class="button button-secondary" type="button" data-project-launch-clear>Tout désélectionner</button>
+    </div>
+  </form>
   <div class="projects-page-list">
     {% for project in project_page %}
     <article class="projects-page-item" data-list-accordion data-project-card data-project-id="{{ project.id }}">

@@ -1081,6 +1081,70 @@ class ListPaginationAndBatchDismissTests(MediaTestCase):
         self.assertEqual(self.client.get(f"/projects/?folder={foreign_folder.pk}").status_code, 404)
         self.assertEqual(self.client.get("/projects/?folder=invalid").status_code, 404)
 
+    def test_project_search_filters_by_title_and_preserves_query_in_pagination(self):
+        for index in range(6):
+            NarrationProject.objects.create(user=self.user, title=f"Cible projet {index}")
+        NarrationProject.objects.create(user=self.user, title="Autre projet")
+
+        response = self.client.get("/projects/", {"q": "Cible", "per_page": "5"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["query"], "Cible")
+        self.assertEqual(response.context["project_total"], 6)
+        self.assertEqual(response.context["pagination_params"], "q=Cible&per_page=5")
+        self.assertContains(response, 'href="?q=Cible&amp;per_page=5&amp;page=2"')
+        self.assertContains(response, 'placeholder="Rechercher un projet..."')
+        self.assertContains(response, "Effacer")
+
+    def test_audio_and_music_search_filter_and_preserve_query_and_folder_in_pagination(self):
+        folder = MediaFolder.objects.create(user=self.user, name="Recherche")
+        for index in range(6):
+            asset = self.make_audio_asset(f"Cible audio {index}")
+            asset.folder = folder
+            asset.save(update_fields=["folder"])
+            track = self.make_music(f"Cible musique {index}")
+            track.folder = folder
+            track.save(update_fields=["folder"])
+        asset = self.make_audio_asset("Autre audio")
+        asset.folder = folder
+        asset.save(update_fields=["folder"])
+        track = self.make_music("Autre musique")
+        track.folder = folder
+        track.save(update_fields=["folder"])
+
+        audio_response = self.client.get("/audios/", {
+            "folder": str(folder.pk), "q": "Cible audio", "per_page": "5",
+        })
+        music_response = self.client.get("/musics/", {
+            "folder": str(folder.pk), "q": "Cible musique", "per_page": "5",
+        })
+
+        for response, page_key, total_key, query, route in (
+            (audio_response, "audio_page", "audio_assets", "Cible audio", "audios"),
+            (music_response, "music_page", "background_tracks", "Cible musique", "musics"),
+        ):
+            with self.subTest(route=route):
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context["query"], query)
+                self.assertEqual(response.context[page_key].paginator.count, 6)
+                self.assertEqual(len(response.context[total_key]), 5)
+                expected_params = f"folder={folder.pk}&q={query.replace(' ', '+')}&per_page=5"
+                self.assertEqual(response.context["pagination_params"], expected_params)
+                self.assertContains(
+                    response,
+                    f'href="?folder={folder.pk}&amp;q={query.replace(" ", "+")}&amp;per_page=5&amp;page=2"',
+                )
+                self.assertContains(response, "Effacer")
+
+    def test_project_selection_banner_contains_count_launch_and_clear_controls(self):
+        response = self.client.get("/projects/")
+
+        self.assertContains(response, 'class="project-launch-banner"')
+        self.assertContains(response, "data-project-launch-count")
+        self.assertContains(response, "Lancer la sélection")
+        self.assertContains(response, "data-project-launch-clear")
+        self.assertContains(response, 'class="project-launch-banner" method="post"')
+
     def test_folder_create_rename_and_delete_are_scoped_and_keep_projects(self):
         create = self.client.post(
             "/folders/create/", {"name": "  Brouillons  "}, HTTP_X_REQUESTED_WITH="XMLHttpRequest",

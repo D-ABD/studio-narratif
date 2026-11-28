@@ -39,7 +39,15 @@
 <section class="card">
   <div class="section-title"><div><span class="step-number">♫</span><h2>{% if selected_media_folder %}{{ selected_media_folder.name }}{% else %}Mes musiques{% endif %}</h2></div><span class="muted small">{{ music_page.paginator.count }} piste{{ music_page.paginator.count|pluralize:"s" }}</span>
     <div class="media-folder-actions"><a href="?folder=" title="Afficher les musiques à la racine">Racine</a><button class="button button-secondary button-small" type="button" data-folder-create data-create-folder-url="{% url 'create_media_folder' %}">＋ Nouveau dossier</button></div>
-    <form class="list-page-size" method="get" action="{% url 'musics' %}">{% if media_folder_filter_active %}<input type="hidden" name="folder" value="{{ media_folder_filter }}">{% endif %}<label for="musicPageSize">Par page</label><select id="musicPageSize" name="per_page"><option value="5" {% if music_per_page == 5 %}selected{% endif %}>5</option><option value="10" {% if music_per_page == 10 %}selected{% endif %}>10</option><option value="20" {% if music_per_page == 20 %}selected{% endif %}>20</option></select><button type="submit">Appliquer</button></form>
+    <form class="list-search" method="get" action="{% url 'musics' %}">
+      <label class="sr-only" for="musicSearch">Rechercher une musique</label>
+      <input id="musicSearch" type="search" name="q" value="{{ query }}" maxlength="160" placeholder="Rechercher une musique...">
+      {% if media_folder_filter_active %}<input type="hidden" name="folder" value="{{ media_folder_filter }}">{% endif %}
+      <input type="hidden" name="per_page" value="{{ music_per_page }}">
+      <button class="button button-secondary button-small" type="submit">Rechercher</button>
+      {% if query %}<a class="button button-secondary button-small" href="?{% if media_folder_filter_active %}folder={{ media_folder_filter|urlencode }}&amp;{% endif %}per_page={{ music_per_page }}">Effacer</a>{% endif %}
+    </form>
+    <form class="list-page-size" method="get" action="{% url 'musics' %}">{% if media_folder_filter_active %}<input type="hidden" name="folder" value="{{ media_folder_filter }}">{% endif %}{% if query %}<input type="hidden" name="q" value="{{ query }}">{% endif %}<label for="musicPageSize">Par page</label><select id="musicPageSize" name="per_page"><option value="5" {% if music_per_page == 5 %}selected{% endif %}>5</option><option value="10" {% if music_per_page == 10 %}selected{% endif %}>10</option><option value="20" {% if music_per_page == 20 %}selected{% endif %}>20</option></select><button type="submit">Appliquer</button></form>
     <a class="button button-secondary button-small" href="">↻ Actualiser</a>
   </div>
   <div class="music-library-list">

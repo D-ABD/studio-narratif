@@ -520,6 +520,9 @@ def project_list(request):
     projects = NarrationProject.objects.filter(user=request.user).annotate(
         segment_count=Count("segments"),
     ).order_by("-updated_at", "-id")
+    query = (request.GET.get("q") or "").strip()[:160]
+    if query:
+        projects = projects.filter(title__icontains=query)
     folder_filter_active = "folder" in request.GET
     folder_filter = request.GET.get("folder") if folder_filter_active else None
     selected_folder = None
@@ -542,9 +545,10 @@ def project_list(request):
         "project_total": project_page.paginator.count,
         "projects": project_page.object_list,
         "project_per_page": per_page,
-        "pagination_params": _pagination_params(request, preserve=("folder",)),
+        "pagination_params": _pagination_params(request, preserve=("folder", "q")),
         "folder_filter_active": folder_filter_active,
         "folder_filter": folder_filter,
+        "query": query,
         "selected_folder": selected_folder,
         "project_folders": ProjectFolder.objects.filter(user=request.user).order_by("name", "id"),
     })
@@ -1184,10 +1188,13 @@ def move_music(request, track_id):
 
 @login_required
 def musics(request):
-    per_page = get_per_page(request)
     tracks, folder_context = _filter_media_folder(
         request, BackgroundTrack.objects.filter(user=request.user),
     )
+    query = (request.GET.get("q") or "").strip()[:160]
+    if query:
+        tracks = tracks.filter(name__icontains=query)
+    per_page = get_per_page(request)
     music_page, page_response = _page_or_redirect(
         request, tracks, per_page,
     )
@@ -1197,7 +1204,8 @@ def musics(request):
         "background_tracks": music_page.object_list,
         "music_page": music_page,
         "music_per_page": per_page,
-        "pagination_params": _pagination_params(request, preserve=("folder",)),
+        "pagination_params": _pagination_params(request, preserve=("folder", "q")),
+        "query": query,
         "projects": NarrationProject.objects.filter(user=request.user)[:30],
     }
     context.update(folder_context)
@@ -1727,23 +1735,32 @@ def studio_batch_status(request, batch_id):
 
 @login_required
 def audios(request):
-    per_page = get_per_page(request)
     assets, folder_context = _filter_media_folder(
         request, AudioAsset.objects.filter(user=request.user).select_related("voice").order_by("-created_at", "-id"),
     )
+    query = (request.GET.get("q") or "").strip()[:160]
+    if query:
+        assets = assets.filter(name__icontains=query)
+    per_page = get_per_page(request)
     audio_page, page_response = _page_or_redirect(
         request, assets, per_page,
     )
     if page_response:
         return page_response
-    return _audio_library_response(request, audio_page=audio_page, folder_context=folder_context)
+    return _audio_library_response(
+        request, audio_page=audio_page, folder_context=folder_context, query=query,
+    )
 
 
-def _audio_library_response(request, *, status=200, audio_page=None, folder_context=None):
+def _audio_library_response(request, *, status=200, audio_page=None, folder_context=None, query=None):
+    if query is None:
+        query = (request.GET.get("q") or "").strip()[:160]
     if folder_context is None:
         assets, folder_context = _filter_media_folder(
             request, AudioAsset.objects.filter(user=request.user).select_related("voice").order_by("-created_at", "-id"),
         )
+        if query:
+            assets = assets.filter(name__icontains=query)
     else:
         assets = None
     if audio_page is None:
@@ -1769,7 +1786,8 @@ def _audio_library_response(request, *, status=200, audio_page=None, folder_cont
         "audio_assets": audio_assets,
         "audio_page": audio_page,
         "audio_per_page": audio_page.paginator.per_page,
-        "pagination_params": _pagination_params(request, preserve=("folder",)),
+        "pagination_params": _pagination_params(request, preserve=("folder", "q")),
+        "query": query,
         "projects": NarrationProject.objects.filter(user=request.user)[:30],
     }
     context.update(folder_context)

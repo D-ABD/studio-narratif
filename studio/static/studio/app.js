@@ -144,8 +144,11 @@
   if (projectLaunchForm) {
     const selectionKey = projectLaunchForm.dataset.selectionKey || 'project-launch-selection';
     const launchButton = projectLaunchForm.querySelector('[data-project-launch-submit]');
+    const selectionCount = projectLaunchForm.querySelector('[data-project-launch-count]');
+    const clearSelectionButton = projectLaunchForm.querySelector('[data-project-launch-clear]');
     const launchResults = document.querySelector('[data-project-launch-results]');
     let selectedProjectIds = new Set();
+    let submittingLaunch = false;
     try {
       const savedIds = JSON.parse(sessionStorage.getItem(selectionKey) || '[]');
       if (Array.isArray(savedIds)) {
@@ -157,14 +160,20 @@
       try { sessionStorage.setItem(selectionKey, JSON.stringify([...selectedProjectIds])); } catch (_) {}
     };
     const renderProjectSelection = () => {
+      const count = selectedProjectIds.size;
       document.querySelectorAll('[data-project-launch-select]').forEach(checkbox => {
         checkbox.checked = selectedProjectIds.has(checkbox.value);
       });
-      if (launchButton) {
-        launchButton.hidden = selectedProjectIds.size === 0;
-        launchButton.textContent = `Lancer la sélection (${selectedProjectIds.size})`;
-        launchButton.disabled = false;
+      projectLaunchForm.hidden = count === 0;
+      document.body.classList.toggle('project-launch-active', count > 0);
+      if (selectionCount) {
+        selectionCount.textContent = `${count} projet${count === 1 ? '' : 's'} sélectionné${count === 1 ? '' : 's'}`;
       }
+      if (launchButton) {
+        launchButton.textContent = 'Lancer la sélection';
+        launchButton.disabled = submittingLaunch;
+      }
+      if (clearSelectionButton) clearSelectionButton.disabled = submittingLaunch;
     };
 
     document.addEventListener('change', event => {
@@ -177,13 +186,21 @@
       renderProjectSelection();
     });
 
+    clearSelectionButton?.addEventListener('click', () => {
+      if (submittingLaunch) return;
+      selectedProjectIds.clear();
+      saveProjectSelection();
+      renderProjectSelection();
+    });
+
     projectLaunchForm.addEventListener('submit', async event => {
       event.preventDefault();
-      if (!selectedProjectIds.size || !launchButton) return;
+      if (!selectedProjectIds.size || !launchButton || submittingLaunch) return;
       const requestedIds = [...selectedProjectIds];
       const body = new FormData(projectLaunchForm);
       requestedIds.forEach(id => body.append('project_ids', id));
-      launchButton.disabled = true;
+      submittingLaunch = true;
+      renderProjectSelection();
       launchButton.textContent = 'Ajout à la file…';
       if (launchResults) {
         launchResults.hidden = false;
@@ -231,6 +248,7 @@
         });
         requestedIds.forEach(id => selectedProjectIds.delete(id));
         saveProjectSelection();
+        submittingLaunch = false;
         renderProjectSelection();
       } catch (error) {
         if (launchResults) {
@@ -238,8 +256,8 @@
           launchResults.dataset.state = 'error';
           launchResults.textContent = error.message || 'Impossible de contacter le serveur.';
         }
-        launchButton.disabled = false;
-        launchButton.textContent = `Lancer la sélection (${selectedProjectIds.size})`;
+        submittingLaunch = false;
+        renderProjectSelection();
       }
     });
     renderProjectSelection();
@@ -1574,12 +1592,6 @@
   }
 
   const videoMergeForm = document.querySelector('[data-video-merge-form]');
-  console.log('[VideoMerge debug] initialisation', {
-    formFound: Boolean(videoMergeForm),
-    checkboxCount: videoMergeForm?.querySelectorAll('[data-merge-project-select]').length ?? 0,
-    submitButtonFound: Boolean(videoMergeForm?.querySelector('[data-merge-submit]')),
-    selectionKey: videoMergeForm?.dataset.mergeSelectionKey || null,
-  });
   if (videoMergeForm) {
     const selectedList = videoMergeForm.querySelector('[data-merge-selected-list]');
     const orderedInput = videoMergeForm.querySelector('[data-merge-ordered-ids]');
@@ -1616,13 +1628,7 @@
       const serialized = JSON.stringify(selectedItems);
       try {
         sessionStorage.setItem(selectionKey, serialized);
-        console.log('[VideoMerge debug] sessionStorage écrit', {
-          key: selectionKey,
-          value: sessionStorage.getItem(selectionKey),
-        });
-      } catch (error) {
-        console.error('[VideoMerge debug] écriture sessionStorage impossible', error);
-      }
+      } catch (_) {}
     };
 
     const itemFromRow = row => ({
@@ -1634,11 +1640,6 @@
     });
 
     const renderMergeSelection = () => {
-      console.log('[VideoMerge debug] renderMergeSelection:start', {
-        count: selectedItems.length,
-        ids: selectedItems.map(item => item.id),
-        submitting,
-      });
       selectedList.replaceChildren();
       if (!selectedItems.length) {
         const empty = document.createElement('li');
@@ -1694,24 +1695,11 @@
       orderedInput.value = JSON.stringify(selectedItems.map(item => Number(item.id)));
       if (selectionCount) selectionCount.textContent = `${selectedItems.length} vidéo${selectedItems.length === 1 ? '' : 's'}`;
       submitButton.disabled = submitting || selectedItems.length < 2;
-      console.log('[VideoMerge debug] renderMergeSelection:button', {
-        count: selectedItems.length,
-        disabled: submitButton.disabled,
-        orderedIds: orderedInput.value,
-      });
       persistSelection();
     };
 
     const setProjectSelection = (id, selected, sourceRow = null) => {
       const existingIndex = selectedItems.findIndex(item => item.id === String(id));
-      console.log('[VideoMerge debug] setProjectSelection:start', {
-        id,
-        selected,
-        sourceRowFound: Boolean(sourceRow),
-        rowProjectId: sourceRow?.dataset.projectId || null,
-        existingIndex,
-        currentIds: selectedItems.map(item => item.id),
-      });
       if (selected && existingIndex === -1) {
         if (selectedItems.length >= maxSelection) {
           if (warning) {
@@ -1722,36 +1710,17 @@
         }
         if (sourceRow) {
           const item = itemFromRow(sourceRow);
-          console.log('[VideoMerge debug] itemFromRow', {id: item.id, rowProjectId: sourceRow.dataset.projectId});
           selectedItems.push(item);
-        } else {
-          console.error('[VideoMerge debug] sourceRow est null; item non ajouté', {id, selected});
         }
       } else if (!selected && existingIndex !== -1) {
         selectedItems.splice(existingIndex, 1);
       }
       if (warning) warning.hidden = true;
-      console.log('[VideoMerge debug] setProjectSelection:avant rendu', {
-        count: selectedItems.length,
-        ids: selectedItems.map(item => item.id),
-      });
       renderMergeSelection();
-      console.log('[VideoMerge debug] setProjectSelection:après rendu', {
-        disabled: submitButton.disabled,
-        count: selectedItems.length,
-      });
     };
 
     videoMergeForm.addEventListener('change', event => {
       const checkbox = event.target.closest('[data-merge-project-select]');
-      console.log('[VideoMerge debug] change reçu', {
-        targetTag: event.target?.tagName || null,
-        targetMatches: Boolean(event.target?.matches?.('[data-merge-project-select]')),
-        checkboxFound: Boolean(checkbox),
-        value: checkbox?.value || null,
-        checked: checkbox?.checked ?? null,
-        sourceRowFound: Boolean(checkbox?.closest('[data-merge-project-row]')),
-      });
       if (!checkbox) return;
       setProjectSelection(checkbox.value, checkbox.checked, checkbox.closest('[data-merge-project-row]'));
     });
