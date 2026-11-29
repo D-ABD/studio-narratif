@@ -415,6 +415,13 @@ class FinalVideo(models.Model):
     source_merge = models.ForeignKey(
         VideoMerge, null=True, blank=True, on_delete=models.SET_NULL, related_name="final_videos",
     )
+    derived_from = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="derived_videos",
+    )
+    background_track = models.ForeignKey(
+        "BackgroundTrack", null=True, blank=True, on_delete=models.SET_NULL, related_name="final_videos",
+    )
+    music_volume = models.IntegerField(null=True, blank=True, validators=[MinValueValidator(0), MaxValueValidator(100)])
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -422,6 +429,45 @@ class FinalVideo(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class VideoMusicMix(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = "queued", "En attente"
+        PROCESSING = "processing", "En cours"
+        READY = "ready", "Terminé"
+        ERROR = "error", "Erreur"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="video_music_mixes")
+    source_video = models.ForeignKey(
+        FinalVideo, null=True, blank=True, on_delete=models.SET_NULL, related_name="music_mix_jobs",
+    )
+    background_track = models.ForeignKey(
+        "BackgroundTrack", null=True, blank=True, on_delete=models.SET_NULL, related_name="video_music_mixes",
+    )
+    music_volume = models.IntegerField(validators=[MinValueValidator(0), MaxValueValidator(100)])
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.QUEUED, db_index=True)
+    progress = models.PositiveSmallIntegerField(default=0)
+    status_message = models.CharField(max_length=240, blank=True)
+    error_message = models.TextField(blank=True)
+    result_video = models.ForeignKey(
+        FinalVideo, null=True, blank=True, on_delete=models.SET_NULL, related_name="music_mix_results",
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(music_volume__gte=0) & Q(music_volume__lte=100),
+                name="video_music_mix_volume_0_100",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Mixage musical vidéo #{self.pk} · {self.get_status_display()}"
 
 
 class VideoMergeItem(models.Model):

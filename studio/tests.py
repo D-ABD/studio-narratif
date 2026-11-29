@@ -23,7 +23,7 @@ from PIL import Image
 
 from .models import (
     AudioAsset, AudioSession, BackgroundTrack, FinalVideo, MediaFolder, NarrationProject, NarrationSegment,
-    ProjectFolder, StudioBatch, StudioBatchItem, VideoFolder, VideoMerge, VideoMergeItem, Voice,
+    ProjectFolder, StudioBatch, StudioBatchItem, VideoFolder, VideoMerge, VideoMergeItem, VideoMusicMix, Voice,
     default_animation_settings,
 )
 from .services import (
@@ -2141,6 +2141,88 @@ class ProjectAssemblyRenderTests(MediaTestCase):
         project.refresh_from_db()
         self.assertEqual(project.status, NarrationProject.Status.ERROR)
         self.assertIn("Il manque 1 visuel pour les 1 scènes.", project.error_message)
+
+
+class VideoMusicMixTests(MediaTestCase):
+    def make_video_and_track(self, *, has_audio=True):
+        folder = VideoFolder.objects.create(user=self.user, name="Exports")
+        source = FinalVideo.objects.create(
+            user=self.user, folder=folder, name="Original", source_type=FinalVideo.SourceType.PROJECT,
+            duration_seconds=8.5,
+        )
+        source.video_file.save("original.mp4", ContentFile(b"original video bytes" * 100), save=True)
+        track = BackgroundTrack.objects.create(user=self.user, name="Musique test", duration=6.0)
+        track.audio_file.save("music.mp3", ContentFile(b"audio bytes" * 100), save=True)
+        task = VideoMusicMix.objects.create(
+            user=self.user, source_video=source, background_track=track, music_volume=20,
+            status=VideoMusicMix.Status.PROCESSING,
+        )
+        return source, track, task, folder, has_audio
+
+    @patch("studio.video_services._probe_clip")
+    @patch("studio.video_services.mix_music_with_video")
+    def test_mix_creates_new_final_video_and_preserves_source(self, mix_video, probe):
+        from .video_services import add_music_to_video
+
+        source, track, task, folder, _ = self.make_video_and_track()
+        original_name = source.video_file.name
+        original_project_id = source.source_project_id
+        probe.return_value = {"duration": 8.5, "has_audio": True}
+
+        def make_output(_video, _music, volume, duration, output):
+            self.assertEqual((volume, duration), (20, 8.5))
+            Path(output).write_bytes(b"mixed video bytes" * 200)
+            return output
+
+        mix_video.side_effect = make_output
+        result = add_music_to_video(task.pk)
+
+        self.assertIsNotNone(result)
+        self.assertNotEqual(result.pk, source.pk)
+        self.assertEqual(result.derived_from, source)
+        self.assertEqual(result.background_track, track)
+        self.assertEqual(result.music_volume, 20)
+        self.assertEqual(result.folder, folder)
+        self.assertEqual(result.duration_seconds, 8.5)
+        self.assertTrue(result.video_file.storage.exists(result.video_file.name))
+        source.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(source.video_file.name, original_name)
+        self.assertEqual(source.source_project_id, original_project_id)
+        self.assertEqual(task.status, VideoMusicMix.Status.READY)
+        self.assertEqual(task.progress, 100)
+        self.assertEqual(task.result_video, result)
+
+    @patch("studio.video_services._probe_clip", return_value={"duration": 8.5, "has_audio": False})
+    @patch("studio.video_services.mix_music_with_video")
+    def test_mix_rejects_video_without_audio_before_ffmpeg(self, mix_video, _probe):
+        from .video_services import add_music_to_video
+
+        source, _track, task, _folder, _ = self.make_video_and_track(has_audio=False)
+        result = add_music_to_video(task.pk)
+
+        self.assertIsNone(result)
+        mix_video.assert_not_called()
+        task.refresh_from_db()
+        self.assertEqual(task.status, VideoMusicMix.Status.ERROR)
+        self.assertIn("aucune piste audio", task.error_message)
+        self.assertTrue(source.video_file.storage.exists(source.video_file.name))
+
+    def test_worker_claims_and_recovers_video_music_mix_jobs(self):
+        from .management.commands.run_narration_worker import Command
+
+        _source, _track, task, _folder, _ = self.make_video_and_track()
+        task.status = VideoMusicMix.Status.QUEUED
+        task.save(update_fields=["status"])
+        claimed = Command._claim_next_task()
+        self.assertEqual(claimed, ("video_music_mix", task.pk))
+        task.refresh_from_db()
+        self.assertEqual(task.status, VideoMusicMix.Status.PROCESSING)
+
+        Command()._recover_interrupted_video_music_mixes()
+        task.refresh_from_db()
+        self.assertEqual(task.status, VideoMusicMix.Status.QUEUED)
+        self.assertIsNone(task.started_at)
 
 
 class BackgroundMusicMixTests(MediaTestCase):

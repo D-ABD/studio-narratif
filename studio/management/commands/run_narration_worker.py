@@ -6,12 +6,12 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections, transaction
 from django.utils import timezone
 
-from studio.models import NarrationProject, StudioBatch, StudioBatchItem, VideoMerge
+from studio.models import NarrationProject, StudioBatch, StudioBatchItem, VideoMerge, VideoMusicMix
 from studio.job_control import JobCancelled, mark_job_cancelled
 from studio.services import generate_studio_batch, prepare_project
 from studio.video_services import (
-    render_project_assembly, render_project_video, render_video_assembly, render_video_merge,
-    render_video_narration,
+    add_music_to_video, render_project_assembly, render_project_video, render_video_assembly,
+    render_video_merge, render_video_narration,
 )
 
 
@@ -37,6 +37,7 @@ class Command(BaseCommand):
         self._recover_interrupted_jobs()
         self._recover_interrupted_studio_batches()
         self._recover_interrupted_video_merges()
+        self._recover_interrupted_video_music_mixes()
         while True:
             task = self._claim_next_task()
             if task is None:
@@ -47,6 +48,27 @@ class Command(BaseCommand):
                 continue
 
             task_type, task_id = task
+            if task_type == "video_music_mix":
+                self.stdout.write(f"Mixage musical de la vidéo {task_id}…")
+                try:
+                    add_music_to_video(task_id)
+                except Exception as exc:
+                    VideoMusicMix.objects.filter(
+                        pk=task_id, status=VideoMusicMix.Status.PROCESSING,
+                    ).update(
+                        status=VideoMusicMix.Status.ERROR,
+                        progress=0,
+                        status_message="Le mixage de la vidéo a échoué.",
+                        error_message=str(exc)[:2000],
+                        finished_at=timezone.now(),
+                    )
+                    self.stderr.write(self.style.ERROR(f"Mixage vidéo {task_id} : {exc}"))
+                finally:
+                    close_old_connections()
+                if options["once"]:
+                    return
+                continue
+
             if task_type == "studio_batch":
                 self.stdout.write(f"Génération du lot Studio {task_id}…")
                 try:
@@ -204,9 +226,22 @@ class Command(BaseCommand):
         if recovered:
             self.stdout.write(f"{recovered} assemblage(s) vidéo interrompu(s) remis en attente.")
 
+    def _recover_interrupted_video_music_mixes(self):
+        now = timezone.now()
+        recovered = VideoMusicMix.objects.filter(status=VideoMusicMix.Status.PROCESSING).update(
+            status=VideoMusicMix.Status.QUEUED,
+            progress=0,
+            started_at=None,
+            finished_at=None,
+            status_message="Traitement interrompu · reprise automatique du mixage musical.",
+            error_message="",
+        )
+        if recovered:
+            self.stdout.write(f"{recovered} mixage(s) vidéo interrompu(s) remis en attente.")
+
     @staticmethod
     def _claim_next_task():
-        """Claim the oldest project or standalone batch in one shared FIFO queue."""
+        """Claim the oldest project or standalone media task in one shared FIFO queue."""
         with transaction.atomic():
             project = (NarrationProject.objects
                        .filter(status=NarrationProject.Status.QUEUED, cancel_requested=False)
@@ -220,7 +255,11 @@ class Command(BaseCommand):
                      .filter(status=VideoMerge.Status.QUEUED)
                      .order_by("queued_at", "id")
                      .first())
-            if project is None and batch is None and merge is None:
+            music_mix = (VideoMusicMix.objects
+                         .filter(status=VideoMusicMix.Status.QUEUED)
+                         .order_by("created_at", "id")
+                         .first())
+            if project is None and batch is None and merge is None and music_mix is None:
                 return None
 
             candidates = []
@@ -230,6 +269,8 @@ class Command(BaseCommand):
                 candidates.append((batch.queued_at or batch.created_at, batch.pk, "studio_batch"))
             if merge is not None:
                 candidates.append((merge.queued_at or merge.created_at, merge.pk, "video_merge"))
+            if music_mix is not None:
+                candidates.append((music_mix.created_at, music_mix.pk, "video_music_mix"))
             _queued_at, task_id, task_type = min(candidates)
             now = timezone.now()
             if task_type == "studio_batch":
@@ -253,6 +294,17 @@ class Command(BaseCommand):
                     started_at=now,
                     finished_at=None,
                     queued_at=None,
+                    error_message="",
+                )
+            elif task_type == "video_music_mix":
+                updated = VideoMusicMix.objects.filter(
+                    pk=task_id, status=VideoMusicMix.Status.QUEUED,
+                ).update(
+                    status=VideoMusicMix.Status.PROCESSING,
+                    status_message="Vérification de la vidéo source…",
+                    progress=2,
+                    started_at=now,
+                    finished_at=None,
                     error_message="",
                 )
             else:

@@ -18,7 +18,7 @@ from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from .models import (
-    AudioAsset, FinalVideo, NarrationProject, NarrationSegment, VideoMerge, VideoMergeItem,
+    AudioAsset, FinalVideo, NarrationProject, NarrationSegment, VideoMerge, VideoMergeItem, VideoMusicMix,
     default_assembly_animation_settings,
 )
 from .services import _ffmpeg_path, wav_duration
@@ -1455,6 +1455,87 @@ def mix_music_with_video(video_path, music_path, volume, duration, output_path, 
     if not output_path.is_file() or output_path.stat().st_size < 1000:
         raise RuntimeError("FFmpeg n’a pas produit la vidéo avec musique de fond.")
     return output_path
+
+
+def add_music_to_video(mix_id):
+    """Create a new library video with background music, preserving the original asset."""
+    close_old_connections()
+    stored_name = ""
+    mix = None
+    try:
+        mix = VideoMusicMix.objects.select_related(
+            "user", "source_video", "background_track",
+        ).get(pk=mix_id)
+        source = mix.source_video
+        track = mix.background_track
+        if source is None or track is None:
+            raise ValueError("La vidéo source ou la musique a été supprimée avant le mixage.")
+        if source.user_id != mix.user_id or track.user_id != mix.user_id:
+            raise ValueError("La vidéo et la musique doivent appartenir au même utilisateur.")
+        if not source.video_file or not track.audio_file:
+            raise ValueError("Le fichier vidéo ou la musique est indisponible.")
+
+        source_path = Path(source.video_file.path)
+        music_path = Path(track.audio_file.path)
+        metadata = _probe_clip(source_path)
+        if not metadata.get("has_audio"):
+            raise ValueError("Cette vidéo ne contient aucune piste audio à mixer.")
+        duration = float(metadata["duration"])
+        mix.progress = 10
+        mix.status_message = "Vérification des fichiers audio…"
+        mix.save(update_fields=["progress", "status_message"])
+
+        with tempfile.TemporaryDirectory(prefix=f"studio-video-music-{mix.pk}-") as temporary_dir:
+            output = Path(temporary_dir) / "video-with-music.mp4"
+            mix.progress = 20
+            mix.status_message = "Mixage de la musique avec la vidéo…"
+            mix.save(update_fields=["progress", "status_message"])
+            mix_music_with_video(source_path, music_path, mix.music_volume, duration, output)
+
+            result = FinalVideo(
+                user_id=mix.user_id,
+                folder=source.folder,
+                name=f"{source.name} (avec musique)"[:160],
+                duration_seconds=duration,
+                source_type=source.source_type,
+                source_project=source.source_project,
+                source_merge=source.source_merge,
+                derived_from=source,
+                background_track=track,
+                music_volume=mix.music_volume,
+            )
+            with transaction.atomic():
+                with output.open("rb") as stream:
+                    result.video_file.save("video.mp4", File(stream), save=False)
+                stored_name = result.video_file.name
+                result.save()
+                mix.result_video = result
+                mix.status = VideoMusicMix.Status.READY
+                mix.progress = 100
+                mix.status_message = "Vidéo avec musique prête."
+                mix.error_message = ""
+                mix.finished_at = timezone.now()
+                mix.save(update_fields=[
+                    "result_video", "status", "progress", "status_message", "error_message", "finished_at",
+                ])
+        return result
+    except Exception as exc:
+        if stored_name:
+            try:
+                FinalVideo._meta.get_field("video_file").storage.delete(stored_name)
+            except Exception:
+                logger.exception("Nettoyage de la vidéo musicale incomplète impossible : %s", stored_name)
+        if mix is not None:
+            VideoMusicMix.objects.filter(pk=mix_id).update(
+                status=VideoMusicMix.Status.ERROR,
+                progress=0,
+                status_message="Le mixage de la vidéo a échoué.",
+                error_message=str(exc)[:2000],
+                finished_at=timezone.now(),
+            )
+        return None
+    finally:
+        close_old_connections()
 
 
 def render_project_assembly(project_id):
