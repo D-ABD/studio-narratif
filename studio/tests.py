@@ -2159,6 +2159,46 @@ class VideoMusicMixTests(MediaTestCase):
         )
         return source, track, task, folder, has_audio
 
+    def test_add_music_endpoint_queues_user_owned_mix_and_status_is_private(self):
+        source, track, _task, _folder, _ = self.make_video_and_track()
+        response = self.client.post(f"/videos/{source.pk}/add-music/", {
+            "background_track_id": track.pk,
+            "music_volume": "37",
+        })
+
+        self.assertEqual(response.status_code, 202)
+        payload = response.json()
+        mix = VideoMusicMix.objects.get(pk=payload["mix_id"])
+        self.assertEqual(mix.user, self.user)
+        self.assertEqual(mix.source_video, source)
+        self.assertEqual(mix.background_track, track)
+        self.assertEqual(mix.music_volume, 37)
+        self.assertEqual(mix.status, VideoMusicMix.Status.QUEUED)
+        self.assertEqual(self.client.get(payload["status_url"]).json()["status"], "queued")
+
+        other_user = get_user_model().objects.create_user(username="music-mix-other", password="SafePass123!x")
+        other_client = self.client_class()
+        other_client.force_login(other_user)
+        self.assertEqual(other_client.get(payload["status_url"]).status_code, 404)
+        self.assertEqual(other_client.post(f"/videos/{source.pk}/add-music/", {
+            "background_track_id": track.pk, "music_volume": "20",
+        }).status_code, 404)
+
+    def test_add_music_endpoint_rejects_foreign_music_and_invalid_volume(self):
+        source, _track, _task, _folder, _ = self.make_video_and_track()
+        foreign_user = get_user_model().objects.create_user(username="foreign-music", password="SafePass123!x")
+        foreign_track = BackgroundTrack.objects.create(user=foreign_user, name="Privée", duration=3)
+        foreign_track.audio_file.save("private.mp3", ContentFile(b"private audio"), save=True)
+
+        self.assertEqual(self.client.post(f"/videos/{source.pk}/add-music/", {
+            "background_track_id": foreign_track.pk, "music_volume": "20",
+        }).status_code, 404)
+        invalid = self.client.post(f"/videos/{source.pk}/add-music/", {
+            "background_track_id": _track.pk, "music_volume": "101",
+        })
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(VideoMusicMix.objects.filter(status=VideoMusicMix.Status.QUEUED).count(), 0)
+
     @patch("studio.video_services._probe_clip")
     @patch("studio.video_services.mix_music_with_video")
     def test_mix_creates_new_final_video_and_preserves_source(self, mix_video, probe):
@@ -2192,6 +2232,9 @@ class VideoMusicMixTests(MediaTestCase):
         self.assertEqual(task.status, VideoMusicMix.Status.READY)
         self.assertEqual(task.progress, 100)
         self.assertEqual(task.result_video, result)
+        status = self.client.get(f"/videos/mix/{task.pk}/status/").json()
+        self.assertEqual(status["status"], "ready")
+        self.assertEqual(status["result_video"]["id"], result.pk)
 
     @patch("studio.video_services._probe_clip", return_value={"duration": 8.5, "has_audio": False})
     @patch("studio.video_services.mix_music_with_video")
@@ -4061,6 +4104,7 @@ class FinalVideoLibraryTests(MediaTestCase):
         self.assertContains(page, "data-final-video-card")
         self.assertContains(page, "preload=\"none\"")
         self.assertContains(page, "Télécharger")
+        self.assertContains(page, "Ajouter une musique")
         self.assertContains(page, "Vidéos")
 
         searched = self.client.get("/videos/?q=Épisode")

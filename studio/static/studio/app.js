@@ -140,6 +140,95 @@
     return data;
   };
 
+  const videoMusicDialog = document.querySelector('[data-video-music-dialog]');
+  const videoMusicForm = videoMusicDialog?.querySelector('[data-video-music-form]');
+  const videoMusicStatus = videoMusicForm?.querySelector('[data-video-music-status]');
+  const videoMusicProgress = videoMusicForm?.querySelector('[data-video-music-progress]');
+  const videoMusicSubmit = videoMusicForm?.querySelector('[data-video-music-submit]');
+  const videoMusicTrack = videoMusicForm?.querySelector('[name="background_track_id"]');
+  const videoMusicVolume = videoMusicForm?.querySelector('[data-video-music-volume]');
+  const videoMusicVolumeOutput = videoMusicForm?.querySelector('[data-video-music-volume-output]');
+  let videoMusicBusy = false;
+  const pause = milliseconds => new Promise(resolve => window.setTimeout(resolve, milliseconds));
+
+  videoMusicVolume?.addEventListener('input', () => {
+    if (videoMusicVolumeOutput) videoMusicVolumeOutput.value = `${videoMusicVolume.value} %`;
+  });
+  videoMusicDialog?.querySelector('[data-video-music-close]')?.addEventListener('click', () => {
+    if (!videoMusicBusy) videoMusicDialog.close();
+  });
+  videoMusicDialog?.addEventListener('cancel', event => {
+    if (videoMusicBusy) event.preventDefault();
+  });
+  videoMusicForm?.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (videoMusicBusy || !videoMusicForm.dataset.addMusicUrl || !videoMusicTrack?.value) return;
+    videoMusicBusy = true;
+    if (videoMusicSubmit) videoMusicSubmit.disabled = true;
+    if (videoMusicTrack) videoMusicTrack.disabled = true;
+    if (videoMusicVolume) videoMusicVolume.disabled = true;
+    const closeButton = videoMusicForm.querySelector('[data-video-music-close]');
+    if (closeButton) closeButton.disabled = true;
+    if (videoMusicProgress) {
+      videoMusicProgress.hidden = false;
+      videoMusicProgress.value = 2;
+    }
+    if (videoMusicStatus) {
+      videoMusicStatus.classList.remove('error');
+      videoMusicStatus.textContent = 'Ajout à la file d’attente…';
+    }
+
+    try {
+      const start = await postFolderAction(videoMusicForm.dataset.addMusicUrl, {
+        background_track_id: videoMusicTrack.value,
+        music_volume: videoMusicVolume?.value || '20',
+      });
+      for (let attempt = 0; attempt < 900; attempt += 1) {
+        const response = await fetch(start.status_url, {
+          headers: {'X-Requested-With': 'XMLHttpRequest'},
+          cache: 'no-store',
+        });
+        const status = await response.json();
+        if (!response.ok) throw new Error(status.error || 'Impossible de suivre le mixage.');
+        if (videoMusicProgress) videoMusicProgress.value = Number(status.progress) || 0;
+        if (videoMusicStatus) videoMusicStatus.textContent = status.status_message || 'Mixage en cours…';
+
+        if (status.status === 'error') throw new Error(status.error_message || 'Le mixage vidéo a échoué.');
+        if (status.status === 'ready') {
+          const result = status.result_video;
+          if (videoMusicStatus) {
+            videoMusicStatus.textContent = result
+              ? `Version avec musique créée : ${result.name}.`
+              : 'La vidéo avec musique est prête.';
+            if (result?.download_url) {
+              const link = document.createElement('a');
+              link.href = result.download_url;
+              link.textContent = ' Télécharger la nouvelle version';
+              link.className = 'text-link';
+              videoMusicStatus.append(link);
+            }
+          }
+          if (videoMusicProgress) videoMusicProgress.value = 100;
+          window.setTimeout(() => window.location.reload(), 1500);
+          return;
+        }
+        await pause(1500);
+      }
+      throw new Error('Le suivi du mixage a dépassé le délai prévu. Consulte la file de traitement.');
+    } catch (error) {
+      if (videoMusicStatus) {
+        videoMusicStatus.classList.add('error');
+        videoMusicStatus.textContent = error.message || 'Le mixage a échoué.';
+      }
+      if (videoMusicSubmit) videoMusicSubmit.disabled = false;
+      if (videoMusicTrack) videoMusicTrack.disabled = false;
+      if (videoMusicVolume) videoMusicVolume.disabled = false;
+      if (closeButton) closeButton.disabled = false;
+      videoMusicBusy = false;
+      if (videoMusicProgress) videoMusicProgress.hidden = true;
+    }
+  });
+
   const projectLaunchForm = document.querySelector('[data-project-launch-form]');
   if (projectLaunchForm) {
     const selectionKey = projectLaunchForm.dataset.selectionKey || 'project-launch-selection';
@@ -266,6 +355,33 @@
   document.addEventListener('click', async event => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+
+    const addMusicButton = target.closest('[data-final-video-add-music]');
+    if (addMusicButton && videoMusicDialog && videoMusicForm) {
+      videoMusicForm.dataset.addMusicUrl = addMusicButton.dataset.addMusicUrl || '';
+      const sourceName = videoMusicDialog.querySelector('[data-video-music-source-name]');
+      if (sourceName) sourceName.textContent = `Vidéo : ${addMusicButton.dataset.videoName || ''}`;
+      if (videoMusicStatus) {
+        videoMusicStatus.classList.remove('error');
+        videoMusicStatus.textContent = '';
+      }
+      if (videoMusicProgress) videoMusicProgress.hidden = true;
+      if (videoMusicTrack) {
+        videoMusicTrack.disabled = false;
+        videoMusicTrack.value = '';
+      }
+      if (videoMusicVolume) {
+        videoMusicVolume.disabled = false;
+        videoMusicVolume.value = '20';
+      }
+      if (videoMusicVolumeOutput) videoMusicVolumeOutput.value = '20 %';
+      if (videoMusicSubmit) videoMusicSubmit.disabled = false;
+      const closeButton = videoMusicForm.querySelector('[data-video-music-close]');
+      if (closeButton) closeButton.disabled = false;
+      videoMusicBusy = false;
+      videoMusicDialog.showModal();
+      return;
+    }
 
     const createVideoFolder = target.closest('[data-video-folder-create]');
     if (createVideoFolder) {

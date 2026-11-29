@@ -78,6 +78,10 @@
       <video controls playsinline preload="none" src="{% url 'download_final_video' video.id %}?inline=1" aria-label="Aperçu vidéo : {{ video.name }}"></video>
       <div class="final-video-copy">
         <h2 class="final-video-title" data-final-video-name>{{ video.name }}</h2>
+        {% if video.derived_from_id %}
+        <span class="final-video-badge">♫ Version avec musique</span>
+        <span class="final-video-derived-from">À partir de : {{ video.derived_from.name }}</span>
+        {% endif %}
         <span class="final-video-meta">{{ video.duration_seconds|floatformat:1 }} s · {{ video.created_at|date:"d/m/Y à H:i" }}</span>
         <span class="final-video-source">Source : {% if video.source_project_id %}<a href="{% url 'project_detail' video.source_project_id %}">Projet · {{ video.source_project.title }}</a>{% elif video.source_merge_id %}Assemblage #{{ video.source_merge_id }}{% else %}source supprimée{% endif %}</span>
         <div class="final-video-actions">
@@ -87,6 +91,7 @@
             {% for folder in video_folders %}<option value="{{ folder.id }}" {% if video.folder_id == folder.id %}selected{% endif %}>{{ folder.name }}</option>{% endfor %}
           </select>
           <button type="button" data-final-video-rename data-video-name="{{ video.name }}" data-rename-url="{% url 'rename_final_video' video.id %}">Renommer</button>
+          {% if background_tracks %}<button type="button" data-final-video-add-music data-video-name="{{ video.name }}" data-add-music-url="{% url 'add_music_to_final_video' video.id %}">🎵 Ajouter une musique</button>{% else %}<span class="final-video-meta">Ajoute d’abord une musique à la bibliothèque.</span>{% endif %}
           <a class="button button-secondary button-small" href="{% url 'download_final_video' video.id %}">Télécharger</a>
           <button class="danger" type="button" data-final-video-delete data-delete-url="{% url 'delete_final_video' video.id %}">Supprimer</button>
         </div>
@@ -105,4 +110,28 @@
   </nav>
   {% endif %}
 </main>
+
+<dialog class="video-music-dialog" data-video-music-dialog aria-labelledby="videoMusicTitle">
+  <form class="video-music-form" data-video-music-form method="post" data-status-template="{% url 'video_music_mix_status' 0 %}">
+    {% csrf_token %}
+    <h2 id="videoMusicTitle">Ajouter une musique</h2>
+    <p data-video-music-source-name></p>
+    <label for="videoMusicTrack">Musique de fond</label>
+    <select id="videoMusicTrack" name="background_track_id" required>
+      <option value="">Choisir une musique…</option>
+      {% for track in background_tracks %}<option value="{{ track.id }}">{{ track.name }}</option>{% endfor %}
+    </select>
+    <label for="videoMusicVolume">Volume de la musique</label>
+    <div class="video-music-volume-row">
+      <input id="videoMusicVolume" type="range" name="music_volume" min="0" max="100" value="20" data-video-music-volume>
+      <output for="videoMusicVolume" data-video-music-volume-output>20 %</output>
+    </div>
+    <div class="video-music-status" data-video-music-status role="status" aria-live="polite"></div>
+    <progress class="video-music-progress" data-video-music-progress max="100" value="0" hidden></progress>
+    <div class="video-music-form-actions">
+      <button class="button button-secondary button-small" type="button" data-video-music-close>Annuler</button>
+      <button class="button button-primary button-small" type="submit" data-video-music-submit>Mixer</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

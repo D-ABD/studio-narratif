@@ -18,6 +18,7 @@ from django.core.files.base import ContentFile
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Q
+from django.db.models.functions import Coalesce
 from django.db.models.deletion import ProtectedError
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.urls import reverse
@@ -31,7 +32,7 @@ from PIL import Image, UnidentifiedImageError
 from .models import (
     ANIMATION_EFFECTS, ANIMATION_LEVEL_CHOICES, AudioAsset, AudioSession, BackgroundTrack, NarrationProject,
     FinalVideo, MediaFolder, NarrationSegment, ProjectFolder, StudioBatch, StudioBatchItem, VideoFolder,
-    VideoMerge, VideoMergeItem, Voice,
+    VideoMerge, VideoMergeItem, VideoMusicMix, Voice,
     default_animation_settings, default_assembly_animation_settings, legacy_animation_settings,
 )
 from .services import (
@@ -826,7 +827,9 @@ def video_merge_download(request, merge_id):
 @require_GET
 def videos(request):
     videos_qs = FinalVideo.objects.filter(user=request.user).select_related(
-        "folder", "source_project", "source_merge",
+        "folder", "source_project", "source_merge", "derived_from", "background_track",
+    ).annotate(video_group_id=Coalesce("derived_from_id", "id")).order_by(
+        "-video_group_id", "-created_at", "-id",
     )
     query = (request.GET.get("q") or "").strip()[:160]
     if query:
@@ -859,12 +862,68 @@ def videos(request):
         "video_total": video_page.paginator.count,
         "video_per_page": per_page,
         "video_folders": folders,
+        "background_tracks": BackgroundTrack.objects.filter(user=request.user).order_by("name", "id"),
         "selected_folder": selected_folder,
         "folder_filter_active": folder_filter_active,
         "folder_filter": folder_filter,
         "pagination_params": _pagination_params(request, preserve=("folder", "q")),
         "query": query,
     })
+
+
+@login_required
+@require_POST
+def add_music_to_final_video(request, video_id):
+    video = get_object_or_404(FinalVideo, pk=video_id, user=request.user)
+    if not video.video_file or not video.video_file.name:
+        return JsonResponse({"ok": False, "error": "Cette vidéo n’a pas de fichier disponible."}, status=400)
+    try:
+        track_id = int(request.POST.get("background_track_id", ""))
+        volume = int(request.POST.get("music_volume", "20"))
+    except (TypeError, ValueError):
+        return JsonResponse({"ok": False, "error": "Choisis une musique et un volume valide."}, status=400)
+    if not 0 <= volume <= 100:
+        return JsonResponse({"ok": False, "error": "Le volume doit être compris entre 0 et 100 %."}, status=400)
+    track = get_object_or_404(BackgroundTrack, pk=track_id, user=request.user)
+    if not track.audio_file or not track.audio_file.name:
+        return JsonResponse({"ok": False, "error": "Le fichier de musique n’est pas disponible."}, status=400)
+
+    mix = VideoMusicMix.objects.create(
+        user=request.user,
+        source_video=video,
+        background_track=track,
+        music_volume=volume,
+        status_message="Ajouté à la file d’attente du worker.",
+    )
+    return JsonResponse({
+        "ok": True,
+        "mix_id": mix.pk,
+        "status_url": reverse("video_music_mix_status", args=[mix.pk]),
+        "status": mix.status,
+        "message": mix.status_message,
+    }, status=202)
+
+
+@login_required
+@require_GET
+def video_music_mix_status(request, mix_id):
+    mix = get_object_or_404(
+        VideoMusicMix.objects.select_related("result_video"), pk=mix_id, user=request.user,
+    )
+    payload = {
+        "status": mix.status,
+        "progress": mix.progress,
+        "status_message": mix.status_message,
+        "error_message": mix.error_message,
+    }
+    if mix.result_video_id:
+        payload["result_video"] = {
+            "id": mix.result_video_id,
+            "name": mix.result_video.name,
+            "play_url": reverse("download_final_video", args=[mix.result_video_id]) + "?inline=1",
+            "download_url": reverse("download_final_video", args=[mix.result_video_id]),
+        }
+    return JsonResponse(payload)
 
 
 def _video_folder_action_response(request, *, message, status=200, folder_id=None):
