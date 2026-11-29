@@ -356,6 +356,24 @@
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
 
+    const subtitleResetButton = target.closest('[data-subtitle-reset]');
+    if (subtitleResetButton) {
+      const form = subtitleResetButton.closest('form');
+      const defaults = {
+        subtitle_style: 'tiktok',
+        subtitle_font: 'default',
+        subtitle_size: 'medium',
+        subtitle_color: '#FFFFFF',
+        subtitle_outline_color: '#000000',
+        subtitle_position: 'bottom',
+      };
+      Object.entries(defaults).forEach(([name, value]) => {
+        const field = form?.elements.namedItem(name);
+        if (field) field.value = value;
+      });
+      return;
+    }
+
     const addMusicButton = target.closest('[data-final-video-add-music]');
     if (addMusicButton && videoMusicDialog && videoMusicForm) {
       videoMusicForm.dataset.addMusicUrl = addMusicButton.dataset.addMusicUrl || '';

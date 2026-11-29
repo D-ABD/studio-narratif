@@ -1381,6 +1381,54 @@ class RemoveImportedAudioMigrationTests(TestCase):
         )
 
 class ProjectViewTests(MediaTestCase):
+    def test_subtitle_preferences_default_and_save(self):
+        project = NarrationProject.objects.create(user=self.user, title="Sous-titres réglables")
+        self.assertEqual(project.subtitle_style, "tiktok")
+        self.assertEqual(project.subtitle_font, "default")
+        self.assertEqual(project.subtitle_size, "medium")
+        self.assertEqual(project.subtitle_color, "#FFFFFF")
+        self.assertEqual(project.subtitle_outline_color, "#000000")
+        self.assertEqual(project.subtitle_position, "bottom")
+
+        editor = self.client.get(f"/projects/{project.pk}/")
+        self.assertContains(editor, "Réglages des sous-titres")
+        self.assertContains(editor, "data-subtitle-reset")
+
+        response = self.client.post(f"/projects/{project.pk}/video-options/", {
+            "video_format": NarrationProject.VideoFormat.VERTICAL,
+            "subtitles_enabled": "on",
+            "subtitle_style": "classic",
+            "subtitle_font": "georgia",
+            "subtitle_size": "large",
+            "subtitle_color": "#12ab34",
+            "subtitle_outline_color": "#aabbcc",
+            "subtitle_position": "top",
+        })
+        self.assertEqual(response.status_code, 302)
+        project.refresh_from_db()
+        self.assertEqual(project.subtitle_style, "classic")
+        self.assertEqual(project.subtitle_font, "georgia")
+        self.assertEqual(project.subtitle_size, "large")
+        self.assertEqual(project.subtitle_color, "#12AB34")
+        self.assertEqual(project.subtitle_outline_color, "#AABBCC")
+        self.assertEqual(project.subtitle_position, "top")
+
+    def test_invalid_subtitle_preferences_are_not_saved(self):
+        project = NarrationProject.objects.create(user=self.user, title="Choix sous-titre invalide")
+        response = self.client.post(f"/projects/{project.pk}/video-options/", {
+            "video_format": NarrationProject.VideoFormat.VERTICAL,
+            "subtitle_style": "injection",
+            "subtitle_font": "default",
+            "subtitle_size": "medium",
+            "subtitle_color": "not-a-color",
+            "subtitle_outline_color": "#000000",
+            "subtitle_position": "bottom",
+        })
+        self.assertEqual(response.status_code, 302)
+        project.refresh_from_db()
+        self.assertEqual(project.subtitle_style, NarrationProject.SubtitleStyle.TIKTOK)
+        self.assertEqual(project.subtitle_color, "#FFFFFF")
+
     @patch("studio.services.hash_file", wraps=services.hash_file)
     def test_project_detail_hashes_voice_sample_once_for_multiple_segments(self, hash_sample):
         voice = self.make_voice()
@@ -2563,6 +2611,41 @@ class VideoSceneTests(MediaTestCase):
         self.assertIn("Une phrase complète.", legacy_ass)
         self.assertNotIn( r"{\c&H000B9EF5&}", legacy_ass)
 
+    def test_default_tiktok_ass_is_byte_for_byte_unchanged(self):
+        from .video_services import _ass_text
+
+        segment = types.SimpleNamespace(subtitle_data=[{"words": [
+            {"word": "Bonjour", "start": 0.0, "end": 1.0},
+        ]}])
+        expected = (
+            "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 2\n"
+            "ScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            "Style: Default,Arial,66,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,1,2,150,150,360,1\n\n"
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            r"Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\c&H000B9EF5&}Bonjour{\c&H00FFFFFF&}" + "\n"
+        )
+        self.assertEqual(_ass_text(segment), expected)
+
+    def test_classic_ass_shows_phrase_without_word_highlighting_and_applies_style(self):
+        from .video_services import _ass_text
+
+        segment = types.SimpleNamespace(subtitle_data=[{"words": [
+            {"word": "Une", "start": 0.2, "end": 0.4},
+            {"word": "phrase", "start": 0.5, "end": 0.8},
+            {"word": "entière.", "start": 0.9, "end": 1.4},
+        ]}])
+        ass = _ass_text(
+            segment, subtitle_style="classic", subtitle_font="georgia", subtitle_size="large",
+            subtitle_color="#12AB34", subtitle_outline_color="#AABBCC", subtitle_position="top",
+        )
+        dialogue = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+        self.assertEqual(len(dialogue), 1)
+        self.assertIn(",,0,0,0,,Une phrase entière.", dialogue[0])
+        self.assertNotIn(r"{\c&H000B9EF5&}", ass)
+        self.assertIn("Style: Default,Georgia,82,&H0034AB12,&H0034AB12,&H00CCBBAA", ass)
+        self.assertTrue(ass.split("Style: Default,")[1].splitlines()[0].endswith(",0,8,150,150,150,1"))
+
     def test_animation_settings_defaults_preserve_existing_rendering(self):
         from .video_services import _movement_filters
 
@@ -3332,6 +3415,11 @@ class ProjectDuplicationTests(MediaTestCase):
             user=self.user, title=title, folder=folder, mode=mode, voice=voice, audio_asset=asset,
             background_track=track, music_volume=37,
             video_format=NarrationProject.VideoFormat.HORIZONTAL, subtitles_enabled=False,
+            subtitle_style=NarrationProject.SubtitleStyle.CLASSIC,
+            subtitle_font=NarrationProject.SubtitleFont.GEORGIA,
+            subtitle_size=NarrationProject.SubtitleSize.LARGE,
+            subtitle_color="#123456", subtitle_outline_color="#ABCDEF",
+            subtitle_position=NarrationProject.SubtitlePosition.TOP,
             status=NarrationProject.Status.READY,
             job_type=NarrationProject.JobType.VIDEO,
             status_message="Ancien état", error_message="Ancienne erreur",
@@ -3377,6 +3465,12 @@ class ProjectDuplicationTests(MediaTestCase):
         self.assertEqual(duplicate.music_volume, 37)
         self.assertEqual(duplicate.video_format, source.video_format)
         self.assertFalse(duplicate.subtitles_enabled)
+        self.assertEqual(duplicate.subtitle_style, source.subtitle_style)
+        self.assertEqual(duplicate.subtitle_font, source.subtitle_font)
+        self.assertEqual(duplicate.subtitle_size, source.subtitle_size)
+        self.assertEqual(duplicate.subtitle_color, source.subtitle_color)
+        self.assertEqual(duplicate.subtitle_outline_color, source.subtitle_outline_color)
+        self.assertEqual(duplicate.subtitle_position, source.subtitle_position)
         self.assertEqual(duplicate.status, NarrationProject.Status.DRAFT)
         self.assertEqual(duplicate.job_type, NarrationProject.JobType.AUDIO)
         self.assertEqual(duplicate.progress_percent, 0)

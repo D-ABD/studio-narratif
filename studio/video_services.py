@@ -507,6 +507,21 @@ ASS_PLAY_RES_Y = 1920
 ASS_MAX_LINE_CHARS = 30
 ASS_WHITE = "&H00FFFFFF&"
 ASS_ORANGE = "&H000B9EF5&"
+ASS_FONT_NAMES = {
+    "default": "Arial",
+    "dejavu": "DejaVu Sans",
+    "liberation": "Liberation Sans",
+    "georgia": "Georgia",
+}
+
+
+def _ass_color(value):
+    """Convert a validated CSS RGB color into ASS's BBGGRR notation."""
+    raw = str(value or "#FFFFFF")
+    if len(raw) != 7 or raw[0] != "#" or any(char not in "0123456789abcdefABCDEF" for char in raw[1:]):
+        raw = "#FFFFFF"
+    red, green, blue = raw[1:3], raw[3:5], raw[5:7]
+    return f"&H00{blue}{green}{red}".upper()
 
 
 def _ass_time(seconds):
@@ -553,7 +568,7 @@ def _ass_word_groups(words):
     return groups
 
 
-def _ass_text_lines(words, active_index=None):
+def _ass_text_lines(words, active_index=None, *, active_color=ASS_ORANGE, base_color=ASS_WHITE):
     lines = [[]]
     line_length = 0
     for index, item in enumerate(words):
@@ -565,7 +580,7 @@ def _ass_text_lines(words, active_index=None):
             lines[-1].append(" ")
             line_length += 1
         if active_index == index:
-            lines[-1].append(r"{\c" + ASS_ORANGE + "}" + word + r"{\c" + ASS_WHITE + "}")
+            lines[-1].append(r"{\c" + active_color + "}" + word + r"{\c" + base_color + "}")
         else:
             lines[-1].append(word)
         line_length += len(word)
@@ -593,17 +608,44 @@ def _ass_phrase_groups(text):
     return groups
 
 
-def _ass_text(segment, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y):
+def _ass_text(
+    segment, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y, *, subtitle_style="tiktok",
+    subtitle_font="default", subtitle_size="medium", subtitle_color="#FFFFFF",
+    subtitle_outline_color="#000000", subtitle_position="bottom",
+):
     """Create a TikTok-style ASS track; old phrase-only data stays renderable."""
-    font_size = max(34, round(66 * height / ASS_PLAY_RES_Y))
-    outline = max(3, round(5 * height / ASS_PLAY_RES_Y))
+    if subtitle_style not in {"tiktok", "classic"}:
+        subtitle_style = "tiktok"
+    if subtitle_size not in {"small", "medium", "large"}:
+        subtitle_size = "medium"
+    if subtitle_position not in {"top", "center", "bottom"}:
+        subtitle_position = "bottom"
+    is_tiktok = subtitle_style == "tiktok"
+    font_name = ASS_FONT_NAMES.get(subtitle_font, ASS_FONT_NAMES["default"])
+    base_font_size = {"small": 52, "medium": 66, "large": 82}[subtitle_size]
+    font_size = max(34, round(base_font_size * height / ASS_PLAY_RES_Y))
+    outline_base = (5 if subtitle_size == "medium" else (4 if subtitle_size == "small" else 6)) if is_tiktok else 2
+    outline = max(2 if not is_tiktok else 3, round(outline_base * height / ASS_PLAY_RES_Y))
     margin_x = round(150 * width / ASS_PLAY_RES_X)
-    margin_y = round(360 * height / ASS_PLAY_RES_Y)
+    margin_y = round((360 if subtitle_position == "bottom" else 150 if subtitle_position == "top" else 0)
+                     * height / ASS_PLAY_RES_Y)
+    alignment = {"bottom": 2, "center": 5, "top": 8}[subtitle_position]
+    primary_color = _ass_color(subtitle_color)
+    outline_color = _ass_color(subtitle_outline_color)
     dialogue = []
     for caption in segment.subtitle_data or []:
         words = caption.get("words") or []
         groups = _ass_word_groups(words) if words else []
         if groups:
+            if not is_tiktok:
+                for group in groups:
+                    start, end = group[0]["start"], group[-1]["end"]
+                    if end > start:
+                        dialogue.append(
+                            "Dialogue: 0," + _ass_time(start) + "," + _ass_time(end)
+                            + ",Default,,0,0,0,," + _ass_text_lines(group)
+                        )
+                continue
             for group in groups:
                 for index, word in enumerate(group):
                     start = word["start"]
@@ -616,7 +658,9 @@ def _ass_text(segment, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y):
                         "Dialogue: 0,"
                         + _ass_time(start) + "," + _ass_time(end)
                         + ",Default,,0,0,0,,"
-                        + _ass_text_lines(group, active_index=index)
+                        + _ass_text_lines(
+                            group, active_index=index, base_color=primary_color + "&",
+                        )
                     )
             continue
 
@@ -664,7 +708,10 @@ def _ass_text(segment, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y):
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: Default,Arial," + str(font_size) + ",&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1," + str(outline) + ",1,2," + str(margin_x) + "," + str(margin_x) + "," + str(margin_y) + ",1",
+        "Style: Default," + font_name + "," + str(font_size) + "," + primary_color + "," + primary_color + ","
+        + outline_color + ",&H80000000," + ("-1" if is_tiktok else "0")
+        + ",0,0,0,100,100,0,0,1," + str(outline) + "," + ("1" if is_tiktok else "0")
+        + "," + str(alignment) + "," + str(margin_x) + "," + str(margin_x) + "," + str(margin_y) + ",1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -672,12 +719,25 @@ def _ass_text(segment, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y):
     return "\n".join(header + dialogue) + "\n"
 
 
-def _ass_text_from_words(words, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y):
+def _ass_text_from_words(
+    words, width=ASS_PLAY_RES_X, height=ASS_PLAY_RES_Y, **subtitle_options,
+):
     """Build one global ASS track from the AudioAsset's project-relative word timings."""
     class WordCaptions:
         subtitle_data = [{"words": words}]
 
-    return _ass_text(WordCaptions(), width, height)
+    return _ass_text(WordCaptions(), width, height, **subtitle_options)
+
+
+def _project_subtitle_options(project):
+    return {
+        "subtitle_style": project.subtitle_style,
+        "subtitle_font": project.subtitle_font,
+        "subtitle_size": project.subtitle_size,
+        "subtitle_color": project.subtitle_color,
+        "subtitle_outline_color": project.subtitle_outline_color,
+        "subtitle_position": project.subtitle_position,
+    }
 
 
 def validate_assembly_project(project):
@@ -1566,7 +1626,9 @@ def render_project_assembly(project_id):
             if project.subtitles_enabled:
                 subtitle_file = folder / "assembly.ass"
                 subtitle_file.write_text(
-                    _ass_text_from_words(inputs["words"], width, height), encoding="utf-8",
+                    _ass_text_from_words(
+                        inputs["words"], width, height, **_project_subtitle_options(project),
+                    ), encoding="utf-8",
                 )
 
             silent_clips = []
@@ -1750,7 +1812,7 @@ def render_video_narration(project_id):
                 subtitle_file = None
                 if project.subtitles_enabled:
                     subtitle_file = folder / f"scene-{index:04}.ass"
-                    subtitle_content = _ass_text(scene, width, height)
+                    subtitle_content = _ass_text(scene, width, height, **_project_subtitle_options(project))
                     if "Dialogue:" not in subtitle_content:
                         raise RuntimeError(f"Aucun sous-titre synchronisé n’est disponible pour la scène {index}.")
                     subtitle_file.write_text(subtitle_content, encoding="utf-8")
@@ -1854,7 +1916,7 @@ def render_project_video(project_id):
                 subtitle_file = None
                 if project.subtitles_enabled:
                     subtitle_file = folder / f"scene-{index:04}.ass"
-                    subtitle_content = _ass_text(scene, width, height)
+                    subtitle_content = _ass_text(scene, width, height, **_project_subtitle_options(project))
                     if "Dialogue:" not in subtitle_content:
                         raise RuntimeError(f"Aucun sous-titre synchronisé n’est disponible pour la scène {index}.")
                     subtitle_file.write_text(subtitle_content, encoding="utf-8")

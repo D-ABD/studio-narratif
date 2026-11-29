@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
@@ -297,6 +297,26 @@ class NarrationProject(models.Model):
         VERTICAL = "9:16", "Vertical · 9:16"
         HORIZONTAL = "16:9", "Horizontal · 16:9"
 
+    class SubtitleStyle(models.TextChoices):
+        TIKTOK = "tiktok", "TikTok · mot surligné"
+        CLASSIC = "classic", "Classique · phrase entière"
+
+    class SubtitleFont(models.TextChoices):
+        DEFAULT = "default", "Par défaut"
+        DEJAVU = "dejavu", "DejaVu Sans"
+        LIBERATION = "liberation", "Liberation Sans"
+        GEORGIA = "georgia", "Georgia"
+
+    class SubtitleSize(models.TextChoices):
+        SMALL = "small", "Petite"
+        MEDIUM = "medium", "Moyenne"
+        LARGE = "large", "Grande"
+
+    class SubtitlePosition(models.TextChoices):
+        TOP = "top", "Haut"
+        CENTER = "center", "Centre"
+        BOTTOM = "bottom", "Bas"
+
     class JobType(models.TextChoices):
         AUDIO = "audio", "Narration audio"
         VIDEO = "video", "Vidéo"
@@ -326,6 +346,18 @@ class NarrationProject(models.Model):
     job_type = models.CharField(max_length=16, choices=JobType.choices, default=JobType.AUDIO)
     video_format = models.CharField(max_length=5, choices=VideoFormat.choices, default=VideoFormat.VERTICAL)
     subtitles_enabled = models.BooleanField(default=True)
+    subtitle_style = models.CharField(max_length=12, choices=SubtitleStyle.choices, default=SubtitleStyle.TIKTOK)
+    subtitle_font = models.CharField(max_length=16, choices=SubtitleFont.choices, default=SubtitleFont.DEFAULT)
+    subtitle_size = models.CharField(max_length=8, choices=SubtitleSize.choices, default=SubtitleSize.MEDIUM)
+    subtitle_color = models.CharField(
+        max_length=7, default="#FFFFFF", validators=[RegexValidator(r"^#[0-9A-Fa-f]{6}$")],
+    )
+    subtitle_outline_color = models.CharField(
+        max_length=7, default="#000000", validators=[RegexValidator(r"^#[0-9A-Fa-f]{6}$")],
+    )
+    subtitle_position = models.CharField(
+        max_length=8, choices=SubtitlePosition.choices, default=SubtitlePosition.BOTTOM,
+    )
     status_message = models.CharField(max_length=240, blank=True)
     error_message = models.TextField(blank=True)
     progress_percent = models.PositiveSmallIntegerField(default=0)

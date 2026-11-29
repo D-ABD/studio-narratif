@@ -1,6 +1,7 @@
 import json
 import hashlib
 import logging
+import re
 import subprocess
 from copy import deepcopy
 from functools import wraps
@@ -2365,6 +2366,10 @@ def project_detail(request, project_id):
         "project_modes": NarrationProject.Mode.choices,
         "categories": Voice.Category.choices,
         "video_formats": NarrationProject.VideoFormat.choices,
+        "subtitle_styles": NarrationProject.SubtitleStyle.choices,
+        "subtitle_fonts": NarrationProject.SubtitleFont.choices,
+        "subtitle_sizes": NarrationProject.SubtitleSize.choices,
+        "subtitle_positions": NarrationProject.SubtitlePosition.choices,
         "motions": NarrationSegment.Motion.choices,
         "assembly_motions": NarrationSegment.AssemblyMotion.choices,
         "camera_profiles": NarrationSegment.CameraProfile.choices,
@@ -2789,12 +2794,45 @@ def save_video_options(request, project_id):
         messages.error(request, "Choisis le format vertical ou horizontal.")
         return redirect("project_detail", project_id=project.pk)
     subtitles_enabled = request.POST.get("subtitles_enabled") == "on"
-    if (project.video_format, project.subtitles_enabled) != (video_format, subtitles_enabled):
+    subtitle_values = {
+        "subtitle_style": request.POST.get("subtitle_style", project.subtitle_style),
+        "subtitle_font": request.POST.get("subtitle_font", project.subtitle_font),
+        "subtitle_size": request.POST.get("subtitle_size", project.subtitle_size),
+        "subtitle_color": (request.POST.get("subtitle_color", project.subtitle_color) or "").upper(),
+        "subtitle_outline_color": (request.POST.get(
+            "subtitle_outline_color", project.subtitle_outline_color,
+        ) or "").upper(),
+        "subtitle_position": request.POST.get("subtitle_position", project.subtitle_position),
+    }
+    choices = {
+        "subtitle_style": NarrationProject.SubtitleStyle.values,
+        "subtitle_font": NarrationProject.SubtitleFont.values,
+        "subtitle_size": NarrationProject.SubtitleSize.values,
+        "subtitle_position": NarrationProject.SubtitlePosition.values,
+    }
+    if any(value not in choices[field] for field, value in subtitle_values.items() if field in choices):
+        messages.error(request, "Un réglage de sous-titres n’est pas valide.")
+        return redirect("project_detail", project_id=project.pk)
+    color_pattern = re.compile(r"^#[0-9A-F]{6}$")
+    if any(not color_pattern.fullmatch(subtitle_values[field]) for field in ("subtitle_color", "subtitle_outline_color")):
+        messages.error(request, "Les couleurs doivent utiliser le format hexadécimal #RRGGBB.")
+        return redirect("project_detail", project_id=project.pk)
+
+    changed_fields = []
+    if project.video_format != video_format:
         project.video_format = video_format
+        changed_fields.append("video_format")
+    if project.subtitles_enabled != subtitles_enabled:
         project.subtitles_enabled = subtitles_enabled
-        project.save(update_fields=["video_format", "subtitles_enabled", "updated_at"])
+        changed_fields.append("subtitles_enabled")
+    for field, value in subtitle_values.items():
+        if getattr(project, field) != value:
+            setattr(project, field, value)
+            changed_fields.append(field)
+    if changed_fields:
+        project.save(update_fields=[*changed_fields, "updated_at"])
         _invalidate_video(project)
-        messages.success(request, "Les réglages vidéo ont été enregistrés.")
+        messages.success(request, "Les réglages vidéo et sous-titres ont été enregistrés.")
     return redirect("project_detail", project_id=project.pk)
 
 
@@ -3024,6 +3062,12 @@ def duplicate_project(request, project_id):
             music_volume=source.music_volume,
             video_format=source.video_format,
             subtitles_enabled=source.subtitles_enabled,
+            subtitle_style=source.subtitle_style,
+            subtitle_font=source.subtitle_font,
+            subtitle_size=source.subtitle_size,
+            subtitle_color=source.subtitle_color,
+            subtitle_outline_color=source.subtitle_outline_color,
+            subtitle_position=source.subtitle_position,
             status=NarrationProject.Status.DRAFT,
             queued_at=None,
             cancel_requested=False,
